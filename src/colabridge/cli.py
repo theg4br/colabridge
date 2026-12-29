@@ -18,8 +18,8 @@ from .chat import run_prompt, run_repl
 from .chat_ui import run_terminal_chat
 from .cloudflared import ensure_cloudflared, normalize_tunnel_host
 from .colab_cloud import (
-    ColabCloudClient,
     CloudConnection,
+    ColabCloudClient,
     eligible_gpu_specs,
     ensure_cloud_connection,
 )

@@ -7,11 +7,11 @@ from typing import Any, Callable
 
 import httpx
 import pytest
+from helpers import FakeOpenAIServer
 from rich.console import Console
 
 from colabridge import chat, chat_ui
 from colabridge.errors import ColabridgeError
-from helpers import FakeOpenAIServer
 
 
 class FakePromptSession:
