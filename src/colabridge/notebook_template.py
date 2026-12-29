@@ -304,13 +304,15 @@ print(
 )
 '''
 
-KEEPALIVE_CODE = r'''# Optional: run this cell to keep the Colab runtime active while you use the GPU.
+KEEPALIVE_CODE = (
+    r'''# Optional: run this cell to keep the Colab runtime active while you use the GPU.
 import time
 
 print("Keeping the Colab runtime alive. Interrupt this cell to stop.")
 while True:
     time.sleep(60)
 '''
+)
 
 
 def cloud_bootstrap_code(ssh_port: int | None = None) -> str:

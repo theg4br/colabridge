@@ -76,7 +76,16 @@ def test_build_vllm_args_full() -> None:
 def test_build_vllm_args_minimal() -> None:
     spec = ServerSpec(model="org/model", port=8123, api_key="key")
     args = build_vllm_args(spec)
-    assert args == ["serve", "org/model", "--host", "127.0.0.1", "--port", "8123", "--api-key", "key"]
+    assert args == [
+        "serve",
+        "org/model",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "8123",
+        "--api-key",
+        "key",
+    ]
 
 
 def test_start_command_metadata_is_decodable() -> None:
