@@ -353,10 +353,14 @@ def run_up(
         emit(f"API key: {api_key}")
         emit(f"Model: {served_name}")
         emit("")
-        emit("Use these with any OpenAI-compatible client:")
+        emit("From another terminal:")
+        emit("  colabridge chat")
+        emit('  eval "$(colabridge env)"')
+        emit("")
+        emit("Shell exports for other tools:")
         emit(f"  OPENAI_BASE_URL={base_url}")
         emit(f"  OPENAI_API_KEY={api_key}")
-        emit(f"  OPENAI_MODEL={served_name}")
+        emit(f"  COLABRIDGE_MODEL={served_name}")
         emit("")
 
         if on_ready is not None:

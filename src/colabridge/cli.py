@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import functools
+import shlex
 from pathlib import Path
 from typing import Any, Callable, List, Optional
 
 import typer
 
 from . import __version__
+from .chat import run_prompt, run_repl
 from .cloudflared import ensure_cloudflared, normalize_tunnel_host
 from .config import (
     DEFAULT_GPU_MEMORY_UTILIZATION,
@@ -194,6 +196,12 @@ def up(
     served_model_name: Optional[str] = typer.Option(
         None, "--served-model-name", help="Optional vLLM served model name."
     ),
+    chat: bool = typer.Option(
+        False, "--chat", help="Open the chat REPL once the model is ready."
+    ),
+    system_prompt: Optional[str] = typer.Option(
+        None, "--system", help="System prompt used with --chat."
+    ),
     cloudflared: Optional[str] = _cloudflared_option(),
 ) -> None:
     """Connect to Colab, install vLLM if needed, start a model, and forward the API."""
@@ -218,7 +226,20 @@ def up(
         served_model_name=served_model_name,
         cloudflared=cloudflared,
     )
-    run_up(options, emit=typer.echo)
+    on_ready: Optional[Callable[[dict[str, Any]], None]] = None
+    if chat:
+        system = system_prompt
+
+        def on_ready(session: dict[str, Any]) -> None:
+            typer.echo("Starting chat REPL. Type /exit to leave and close the tunnel.")
+            run_repl(
+                session["base_url"],
+                session["api_key"],
+                session.get("served_model_name") or session["model"],
+                system=system,
+            )
+
+    run_up(options, emit=typer.echo, on_ready=on_ready)
 
 
 @app.command()
@@ -337,6 +358,83 @@ def logs(
         ssh.close()
     output = result.stdout.rstrip("\n")
     typer.echo(output if output else "(no log output)")
+
+
+@app.command()
+@handle_errors
+def chat(
+    base_url: Optional[str] = typer.Option(
+        None, "--base-url", help="OpenAI base URL (default: active session)."
+    ),
+    api_key: Optional[str] = typer.Option(
+        None, "--api-key", envvar="COLABRIDGE_API_KEY", help="API key (default: active session)."
+    ),
+    model: Optional[str] = typer.Option(
+        None, "--model", help="Model name (default: active session)."
+    ),
+    system_prompt: Optional[str] = typer.Option(
+        None, "--system", help="Optional system prompt."
+    ),
+    prompt: Optional[str] = typer.Option(
+        None, "--prompt", "-p", help="Send a single prompt, print the reply, and exit."
+    ),
+) -> None:
+    """Chat with the model behind the forwarded endpoint (from a session started by 'up')."""
+    session = load_session() or {}
+    resolved_base_url = base_url or session.get("base_url")
+    resolved_api_key = api_key or session.get("api_key")
+    resolved_model = (
+        model or session.get("served_model_name") or session.get("model")
+    )
+    if not resolved_base_url:
+        raise ColabridgeError(
+            "No active session. Run 'colabridge up' in another terminal first, "
+            "or pass --base-url."
+        )
+    if not resolved_api_key:
+        raise ColabridgeError(
+            "Missing API key. Run 'colabridge up' first or pass --api-key."
+        )
+    if not resolved_model:
+        raise ColabridgeError(
+            "Missing model name. Run 'colabridge up' first or pass --model."
+        )
+    if prompt is not None:
+        run_prompt(
+            str(resolved_base_url),
+            str(resolved_api_key),
+            str(resolved_model),
+            prompt,
+            system=system_prompt,
+        )
+        return
+    typer.echo(
+        f"Chatting with {resolved_model} at {resolved_base_url} "
+        "(commands: /reset, /exit, /help)"
+    )
+    run_repl(
+        str(resolved_base_url),
+        str(resolved_api_key),
+        str(resolved_model),
+        system=system_prompt,
+    )
+
+
+@app.command()
+@handle_errors
+def env() -> None:
+    """Print shell exports for the active session's OpenAI-compatible endpoint."""
+    session = load_session()
+    if not session or not session.get("base_url"):
+        raise ColabridgeError(
+            "No active session. Run 'colabridge up' in another terminal first."
+        )
+    model = session.get("served_model_name") or session.get("model") or ""
+    typer.echo(f"export OPENAI_BASE_URL={shlex.quote(str(session['base_url']))}")
+    typer.echo(
+        f"export OPENAI_API_KEY={shlex.quote(str(session.get('api_key', '')))}"
+    )
+    typer.echo(f"export COLABRIDGE_MODEL={shlex.quote(str(model))}")
 
 
 @app.command()

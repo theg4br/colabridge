@@ -85,8 +85,9 @@ def test_notebook_command_without_password(tmp_path: Path) -> None:
 def test_up_builds_options_and_calls_run_up(monkeypatch: pytest.MonkeyPatch) -> None:
     captured: dict[str, Any] = {}
 
-    def fake_run_up(options: Any, emit: Any) -> None:
+    def fake_run_up(options: Any, emit: Any, on_ready: Any = None) -> None:
         captured["options"] = options
+        captured["on_ready"] = on_ready
         emit("hello from run_up")
 
     monkeypatch.setattr(cli, "run_up", fake_run_up)
@@ -131,6 +132,7 @@ def test_up_builds_options_and_calls_run_up(monkeypatch: pytest.MonkeyPatch) -> 
     )
     assert result.exit_code == 0, _out(result)
     assert "hello from run_up" in result.output
+    assert captured["on_ready"] is None
     options = captured["options"]
     assert options.host == "abc.trycloudflare.com"
     assert options.password == "pw"
@@ -152,10 +154,55 @@ def test_up_builds_options_and_calls_run_up(monkeypatch: pytest.MonkeyPatch) -> 
     assert options.cloudflared == "/x/cloudflared"
 
 
+def test_up_chat_option_runs_repl_after_ready(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, Any] = {}
+
+    def fake_run_up(options: Any, emit: Any, on_ready: Any = None) -> None:
+        captured["on_ready"] = on_ready
+        assert on_ready is not None
+        on_ready(
+            {
+                "base_url": "http://127.0.0.1:8000/v1",
+                "api_key": "key",
+                "served_model_name": "served-model",
+                "model": "org/model",
+            }
+        )
+
+    def fake_run_repl(base_url: str, api_key: str, model: str, **kwargs: Any) -> None:
+        captured["chat"] = (base_url, api_key, model, kwargs)
+
+    monkeypatch.setattr(cli, "run_up", fake_run_up)
+    monkeypatch.setattr(cli, "run_repl", fake_run_repl)
+    result = runner.invoke(
+        cli.app,
+        [
+            "up",
+            "--host",
+            "abc.trycloudflare.com",
+            "--password",
+            "pw",
+            "--preset",
+            "qwen2.5-3b",
+            "--chat",
+            "--system",
+            "be brief",
+        ],
+    )
+    assert result.exit_code == 0, _out(result)
+    assert "Starting chat REPL" in result.output
+    assert captured["chat"] == (
+        "http://127.0.0.1:8000/v1",
+        "key",
+        "served-model",
+        {"system": "be brief"},
+    )
+
+
 def test_up_uses_env_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
     captured: dict[str, Any] = {}
 
-    def fake_run_up(options: Any, emit: Any) -> None:
+    def fake_run_up(options: Any, emit: Any, on_ready: Any = None) -> None:
         captured["options"] = options
 
     monkeypatch.setattr(cli, "run_up", fake_run_up)
@@ -179,7 +226,7 @@ def test_up_uses_env_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_up_falls_back_to_session_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
     captured: dict[str, Any] = {}
 
-    def fake_run_up(options: Any, emit: Any) -> None:
+    def fake_run_up(options: Any, emit: Any, on_ready: Any = None) -> None:
         captured["options"] = options
 
     monkeypatch.setattr(cli, "run_up", fake_run_up)
@@ -203,7 +250,7 @@ def test_resolve_credentials_rejects_mismatched_session_host() -> None:
 
 
 def test_up_handles_domain_errors(monkeypatch: pytest.MonkeyPatch) -> None:
-    def fake_run_up(options: Any, emit: Any) -> None:
+    def fake_run_up(options: Any, emit: Any, on_ready: Any = None) -> None:
         raise ColabridgeError("boom")
 
     monkeypatch.setattr(cli, "run_up", fake_run_up)
@@ -213,7 +260,7 @@ def test_up_handles_domain_errors(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_up_handles_keyboard_interrupt(monkeypatch: pytest.MonkeyPatch) -> None:
-    def fake_run_up(options: Any, emit: Any) -> None:
+    def fake_run_up(options: Any, emit: Any, on_ready: Any = None) -> None:
         raise KeyboardInterrupt
 
     monkeypatch.setattr(cli, "run_up", fake_run_up)
