@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import socket
 import time
-from typing import Any, Callable
+from typing import Callable
 
 import pytest
 
@@ -112,7 +112,7 @@ def test_forwarder_opens_new_channel_per_connection() -> None:
                 ("127.0.0.1", forwarder.port), timeout=5
             )
             client.sendall(b"hi")
-            _wait_for(lambda: len(peers) > index)
+            _wait_for(lambda idx=index: len(peers) > idx)
             assert _recv_exact(peers[index], 2) == b"hi"
             peers[index].sendall(b"yo")
             assert _recv_exact(client, 2) == b"yo"

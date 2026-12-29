@@ -518,7 +518,9 @@ def _patch_cloud(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(wizard, "ColabCloudClient", FakeCloudClient)
     monkeypatch.setattr(wizard, "ensure_google_auth", lambda **kwargs: "token-123")
 
-    def fake_ensure_cloud_connection(client: Any, *, spec: RuntimeSpec, emit: Any) -> CloudConnection:
+    def fake_ensure_cloud_connection(
+        client: Any, *, spec: RuntimeSpec, emit: Any
+    ) -> CloudConnection:
         captured["client"] = client
         captured["spec"] = spec
         runtime = RuntimeInfo("runtimes/colabridge-test", spec)

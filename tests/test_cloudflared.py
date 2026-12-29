@@ -117,7 +117,9 @@ def test_ensure_cloudflared_uses_explicit(tmp_path: Path) -> None:
 
 
 def test_build_ssh_proxy_command() -> None:
-    command = build_ssh_proxy_command(Path("/opt/cloud flared/cloudflared"), "abc.trycloudflare.com")
+    command = build_ssh_proxy_command(
+        Path("/opt/cloud flared/cloudflared"), "abc.trycloudflare.com"
+    )
     assert command == "'/opt/cloud flared/cloudflared' access ssh --hostname abc.trycloudflare.com"
     with pytest.raises(ColabridgeError):
         build_ssh_proxy_command("/usr/bin/cloudflared", "bad;host")

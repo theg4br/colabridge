@@ -427,7 +427,9 @@ class ColabCloudClient:
             error = current.get("error")
             if isinstance(error, Mapping) and error.get("code") == 9:
                 hint = " Try another accelerator, reuse an existing runtime, or retry later."
-            raise ColabridgeError(f"Could not provision {what}: {message}.{hint}".replace("..", "."))
+            raise ColabridgeError(
+                f"Could not provision {what}: {message}.{hint}".replace("..", ".")
+            )
         return current
 
     def create_runtime(

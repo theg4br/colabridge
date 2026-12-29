@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from helpers import FakeBackend
 from typer.testing import CliRunner
 
 from colabridge import __version__, cli
@@ -24,7 +25,6 @@ from colabridge.state import (
     save_oauth_token,
     save_session,
 )
-from helpers import FakeBackend
 
 runner = CliRunner()
 

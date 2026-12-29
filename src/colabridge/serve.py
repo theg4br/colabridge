@@ -169,9 +169,8 @@ def stop_remote_server(
     """Stop the remote vLLM server (idempotent)."""
     result = ssh.run(stop_server_command(remote_dir))
     if result.exit_code != 0:
-        raise ColabridgeError(
-            f"Failed to stop the remote vLLM server: {result.stderr.strip() or result.stdout.strip()}"
-        )
+        detail = result.stderr.strip() or result.stdout.strip()
+        raise ColabridgeError(f"Failed to stop the remote vLLM server: {detail}")
 
 
 def get_status(

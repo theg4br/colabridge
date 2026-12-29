@@ -126,7 +126,6 @@ def install_vllm_command() -> str:
 
 def start_server_command(spec: ServerSpec) -> str:
     """Build the shell script that starts ``vllm serve`` detached."""
-    paths = RemoteFilePaths(spec.remote_dir)
     workdir = shlex.quote(spec.remote_dir)
     args = " ".join(shlex.quote(arg) for arg in build_vllm_args(spec))
     env_prefix = ""

@@ -94,7 +94,11 @@ class FakeSSHClient:
         self.commands.append(command)
         if FakeSSHClient.exec_error is not None:
             raise FakeSSHClient.exec_error
-        return self.stdin, FakeStream(b"out-data", self.channel), FakeStream(b"err-data", self.channel)
+        return (
+            self.stdin,
+            FakeStream(b"out-data", self.channel),
+            FakeStream(b"err-data", self.channel),
+        )
 
     def get_transport(self) -> FakeTransport:
         return self.transport
@@ -226,6 +230,6 @@ def test_open_direct_channel(fake_paramiko: type[FakeSSHClient]) -> None:
 
 
 def test_context_manager(fake_paramiko: type[FakeSSHClient]) -> None:
-    with make_ssh() as ssh:
+    with make_ssh():
         assert fake_paramiko.instances[-1].closed is False
     assert fake_paramiko.instances[-1].closed is True

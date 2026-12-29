@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import functools
+import json
 import os
 import shlex
 import sys
@@ -17,8 +18,8 @@ from .chat import run_prompt, run_repl
 from .chat_ui import run_terminal_chat
 from .cloudflared import ensure_cloudflared, normalize_tunnel_host
 from .colab_cloud import (
-    ColabCloudClient,
     CloudConnection,
+    ColabCloudClient,
     eligible_gpu_specs,
     ensure_cloud_connection,
 )
@@ -32,6 +33,7 @@ from .config import (
     DEFAULT_STARTUP_TIMEOUT,
     PRESETS,
 )
+from .doctor import format_doctor_report, has_failures, run_doctor
 from .errors import ColabridgeError
 from .google_auth import (
     ensure_google_auth,
@@ -796,6 +798,36 @@ def presets() -> None:
             f"{name:<18} {preset_info.model:<44} {preset_info.max_model_len:<8} "
             f"{preset_info.gpu:<16} {preset_info.notes}{marker}"
         )
+
+
+@app.command()
+@handle_errors
+def doctor(
+    cloudflared: Optional[Path] = typer.Option(
+        None, "--cloudflared", help="Explicit path to a cloudflared binary to check."
+    ),
+    fix: bool = typer.Option(
+        False,
+        "--fix",
+        help="Download missing cloudflared and tighten config file permissions.",
+    ),
+    live: bool = typer.Option(
+        False,
+        "--live",
+        help="Probe the official Colab API when Google OAuth is configured.",
+    ),
+    json_output: bool = typer.Option(
+        False, "--json", help="Print diagnostic results as JSON."
+    ),
+) -> None:
+    """Check local environment, permissions, cloudflared, and Colab API setup."""
+    results = run_doctor(cloudflared=cloudflared, fix=fix, live=live)
+    if json_output:
+        typer.echo(json.dumps([result.to_dict() for result in results], indent=2))
+    else:
+        typer.echo(format_doctor_report(results))
+    if has_failures(results):
+        raise typer.Exit(code=1)
 
 
 def main() -> None:
