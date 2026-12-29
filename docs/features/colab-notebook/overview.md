@@ -43,6 +43,23 @@ writes an `.ipynb` (nbformat 4.5).
 - When `--password` is omitted the config is left empty so the notebook generates a random
   password at runtime and prints it.
 
+## Cloud bootstrap reuse (automatic path)
+
+The same `HELPERS_CODE` (`ensure_openssh`, `start_sshd`, `start_tunnel`, ...) powers the
+automatic official Colab API path. `cloud_bootstrap_code(ssh_port)` in
+`colabridge.notebook_template` appends `sshd`/`cloudflared` startup with a random password
+and prints a single marker line:
+
+```text
+COLABRIDGE_CONNECTION_JSON={"host": "...", "user": "root", "password": "...", "ssh_port": 2222}
+```
+
+The local CLI runs that code on a Colab runtime through the Colab MCP `execute_code` tool
+and parses the marker from stdout. Both processes are started detached
+(`start_new_session=True`) so they survive the bootstrap kernel session being closed. The
+manual notebook above remains the fallback when automatic OAuth/Colab API setup is not
+available. See `docs/features/cloud-api/overview.md`.
+
 ## Limitations
 
 - The tunnel URL and password change every time the notebook cell is re-run.

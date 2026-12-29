@@ -3,9 +3,11 @@
 Run models on Google Colab GPUs and access them from your local device through an
 OpenAI-compatible endpoint tunneled over SSH.
 
-- **Colab side**: a self-contained notebook boots an SSH server and exposes it with a
+- **Colab side**: the CLI can automatically create or reuse a Colab GPU runtime through
+  Google's official Colab API (after a one-time `colabridge auth`), bootstrap an SSH server
+  and a
   [cloudflared](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/)
-  quick tunnel.
+  quick tunnel on it, or you can use the self-contained notebook manually as a fallback.
 - **Local side**: the `colabridge` CLI connects over SSH, installs
   [vLLM](https://docs.vllm.ai/), starts/stops models, forwards the API port to
   `127.0.0.1`, and opens an OpenCode-style terminal chat.
@@ -26,6 +28,9 @@ Local machine                                  Google Colab VM
   `--cloudflared PATH`).
 - Colab: a Google account with a GPU runtime (free T4 16GB works; larger presets need
   Colab Pro).
+- Automatic access: a Google Cloud project with the official Colab API enabled and a
+  Desktop OAuth client (one-time setup described below). The manual notebook path does not
+  need this.
 
 ## Install
 
@@ -39,7 +44,80 @@ python -m pip install -e .
 uv venv && uv pip install -e .
 ```
 
-## Quickstart
+## Automatic Colab access (official Colab API)
+
+The default wizard connection mode lets `colabridge` get Colab access by itself. It signs
+in to Google with OAuth 2.0, lists the runtime specs your account is eligible for, reuses a
+matching runtime or creates a new one through the official `v1beta` Colab API, and runs the
+SSH + cloudflared bootstrap remotely through Colab's hosted MCP `execute_code` tool. The
+existing SSH/vLLM/forwarding flow is unchanged.
+
+### One-time Google Cloud setup
+
+1. Enable the **Google Colab API** in a Google Cloud project:
+   <https://console.cloud.google.com/apis/library/colaboratory.googleapis.com>
+2. Configure a Google Auth Platform **External** OAuth consent screen and add the scope
+   `https://www.googleapis.com/auth/colaboratory`. While the app is in testing mode, add
+   your Google account as a test user (testing-mode refresh tokens expire after 7 days), or
+   publish the app.
+3. Create a **Desktop app** OAuth client:
+   <https://console.cloud.google.com/auth/clients/create>
+4. Download the client JSON (or note its client ID and client secret) and remember the
+   project ID where the Colab API is enabled.
+
+### Configure and sign in
+
+```bash
+# Use the downloaded Desktop OAuth client JSON:
+colabridge auth --client-secrets ~/Downloads/client_secret_*.json
+
+# Or pass fields explicitly:
+colabridge auth \
+  --client-id <CLIENT_ID> \
+  --client-secret <CLIENT_SECRET> \
+  --project-id <PROJECT_ID>
+
+# Check / sign out:
+colabridge auth --status
+colabridge auth --logout
+```
+
+Environment overrides are also supported: `COLABRIDGE_GOOGLE_CLIENT_ID`,
+`COLABRIDGE_GOOGLE_CLIENT_SECRET`, `COLABRIDGE_GOOGLE_PROJECT_ID`. Missing fields are
+prompted on first use in the wizard or in `colabridge auth`. Sign-in uses a loopback
+callback with PKCE and stores the token (including refresh token) with mode `0600`; use
+`--no-browser` to print the URL instead of opening a browser.
+
+### Use it
+
+```bash
+# Wizard: choose "Automatic" (default), pick GPU if multiple specs are eligible, then chat
+colabridge
+
+# Explicit GPU shortcut (skips the connection-method and GPU pickers):
+colabridge start --gpu T4
+
+# Scripted/non-interactive workflow:
+colabridge up --gpu T4 --preset qwen2.5-3b --chat
+
+# Manage runtimes:
+colabridge cloud specs
+colabridge cloud list
+colabridge cloud delete runtimes/colabridge-... --yes
+```
+
+`--gpu` accepts case-insensitive accelerator names such as `T4`, `L4`, `A100` (env
+`COLABRIDGE_GPU`), and cannot be combined with `--host`/`--password`. Without `--gpu`, the
+wizard defaults to T4 standard when available and asks when multiple eligible GPUs exist.
+Re-running reuses a runtime with the matching spec if one is already assigned to your
+account.
+
+More detail: [`docs/features/cloud-api/overview.md`](docs/features/cloud-api/overview.md).
+
+## Quickstart (manual notebook fallback)
+
+Use this flow if you prefer not to set up the Colab API/OAuth client. You can also choose
+**Manual** in the wizard.
 
 ### 1. Generate the Colab notebook
 
@@ -67,11 +145,12 @@ helps prevent idle disconnects.
 colabridge
 ```
 
-Paste the Connection JSON printed by the notebook when asked (or run `colabridge start`).
-The wizard then:
+Choose **Manual** when asked how to connect, then paste the Connection JSON printed by the
+notebook (or use `colabridge start --host <host> --password '<password>'`). The wizard
+then:
 
-1. asks for the Colab connection (paste JSON/command, reuse the saved connection, or enter
-   host/password),
+1. selects the Colab connection (Automatic cloud default, saved connection if available, or
+   manual paste/command/host+password),
 2. lets you choose a curated preset or any custom HuggingFace model,
 3. lets you choose **Quick start** (chat in the terminal), **Customize runtime** (context,
    GPU memory, dtype, extra flags), or **Serve API only**,
@@ -81,7 +160,8 @@ The wizard then:
 5. opens the OpenCode-style chat terminal (or holds the tunnel for API-only mode).
 
 Your last host/password/model choice is saved to `connection.json` (mode `0600`) so the
-next run only asks for confirmation.
+next run offers to reuse it. Cloud-provisioned profiles also save `mode: "cloud"`, `gpu`,
+and `runtime`.
 
 ### 3. Use the endpoint
 
@@ -121,10 +201,14 @@ client honors proxy environment variables, add `127.0.0.1` to `NO_PROXY`.
 
 | Command | Description |
 | --- | --- |
-| `colabridge` (no args) | One-command interactive wizard: connect, choose model/runtime, chat in the terminal |
-| `colabridge start [--host H] [--password P] [--preset NAME \| --model ID] [--cloudflared PATH]` | Explicit alias for the wizard; flags skip the corresponding prompt |
-| `colabridge notebook [-o PATH] [--password PW] [--ssh-port N]` | Generate a configured Colab notebook |
-| `colabridge up --host H --password P [options]` | Connect, install vLLM if needed, start/reuse a model, forward `/v1`, wait for health, hold the tunnel |
+| `colabridge` (no args) | One-command interactive wizard: connect (automatic cloud default, saved, or manual), choose model/runtime, chat in the terminal |
+| `colabridge start [--gpu ACCEL \| --host H --password P] [--preset NAME \| --model ID] [--cloudflared PATH]` | Explicit alias for the wizard; flags skip the corresponding prompt |
+| `colabridge auth [--client-secrets FILE] [--client-id ID] [--client-secret SECRET] [--project-id PROJECT] [--status\|--logout] [--no-browser]` | Configure Google OAuth desktop credentials and sign in for the official Colab API |
+| `colabridge notebook [-o PATH] [--password PW] [--ssh-port N]` | Generate a configured Colab notebook (manual fallback) |
+| `colabridge up [--gpu ACCEL \| --host H --password P] [options]` | Provision a cloud runtime or connect to one, install vLLM if needed, start/reuse a model, forward `/v1`, wait for health, hold the tunnel |
+| `colabridge cloud specs` | List Colab runtime specs and account eligibility |
+| `colabridge cloud list` | List Colab runtimes assigned to the signed-in Google account |
+| `colabridge cloud delete [RUNTIME \| --all] [-y]` | Delete Colab runtime(s) and free their GPU/disk |
 | `colabridge install [--upgrade]` | Install or upgrade vLLM on Colab over SSH |
 | `colabridge status` | Show remote GPU, server state, model and port |
 | `colabridge stop` | Stop the remote vLLM server and clear local session state |
@@ -140,10 +224,14 @@ SSH commands (`up`, `install`, `status`, `stop`, `logs`) accept:
 - `--password` / `COLABRIDGE_PASSWORD` (or active-session/saved-connection fallback)
 - `--cloudflared PATH`
 
+`up` and `start` also accept `--gpu ACCELERATOR` / `COLABRIDGE_GPU` for automatic Colab API
+provisioning (mutually exclusive with `--host`/`--password`).
+
 ### `up` options
 
 | Option | Default | Description |
 | --- | --- | --- |
+| `--gpu ACCELERATOR` | — | Provision/reuse a Colab GPU via the official Colab API (`T4`, `L4`, `A100`, ...) instead of `--host`/`--password` |
 | `--preset NAME` | `qwen2.5-3b` | Curated model configuration |
 | `--model ID` | — | Any HuggingFace model ID (mutually exclusive with `--preset`) |
 | `--api-key KEY` | generated/reused | vLLM API key (`COLABRIDGE_API_KEY`) |
@@ -174,6 +262,10 @@ SSH commands (`up`, `install`, `status`, `stop`, `logs`) accept:
 ## Common workflows
 
 ```bash
+# Automatic provisioning with a GPU shortcut:
+colabridge start --gpu T4
+colabridge up --gpu L4 --preset qwen2.5-7b --chat
+
 # Switch to another model (restarts the remote server automatically):
 colabridge up --host <host> --password '<pw>' --preset qwen2.5-1.5b
 
@@ -191,6 +283,11 @@ colabridge stop
 
 # Pre-install/upgrade vLLM without starting a model:
 colabridge install --upgrade
+
+# Inspect or clean up cloud runtimes:
+colabridge cloud specs
+colabridge cloud list
+colabridge cloud delete --all
 ```
 
 - `up` reuses a running remote server when the model, remote port and API key match
@@ -198,12 +295,26 @@ colabridge install --upgrade
   the old server and starts the new one.
 - On exit, `up` closes the local forward and clears the session file. The remote vLLM
   process keeps running unless you pass `--stop-on-exit` or run `colabridge stop`.
-- Re-running the notebook bootstrap cell generates a new tunnel hostname and password;
-  the next `colabridge` wizard run prompts to paste the new Connection JSON.
+- With `--gpu`, `up` reuses a matching cloud runtime when one exists, otherwise creates one
+  and bootstraps SSH + cloudflared. After that the same SSH/vLLM flow runs; the ephemeral
+  host/password is saved to `connection.json` with cloud metadata.
+- Re-running the notebook bootstrap cell (or re-bootstrapping a cloud runtime) generates a
+  new tunnel hostname and password; the next `colabridge` wizard run prompts to paste/use
+  the new connection.
 
 ## How it works
 
-- **Notebook**: installs `openssh-server` if missing, writes a dedicated
+- **Cloud access (official Colab API)**: OAuth 2.0 desktop flow with PKCE loopback
+  sign-in and refresh tokens; `GET v1beta/runtimespecs` lists eligible GPUs;
+  `POST v1beta/runtimes` creates a runtime when no matching one exists and polls the
+  long-running operation; `DELETE v1beta/...` removes runtimes. Requests send
+  `Authorization: Bearer` and `x-goog-user-project`.
+- **Remote bootstrap via MCP**: the CLI calls the hosted Colab MCP endpoint
+  (`https://colaboratory.googleapis.com/mcp`) with `create_session`, `execute_code`, and
+  `delete_session`. The executed code reuses the notebook helper definitions to install
+  OpenSSH if needed, start a detached `sshd` and `cloudflared`, and print a marker line
+  `COLABRIDGE_CONNECTION_JSON={...}` parsed by the local CLI.
+- **Notebook (manual fallback)**: installs `openssh-server` if missing, writes a dedicated
   `/content/colabridge/sshd_config` listening on `127.0.0.1:2222` (password auth for
   root), downloads `cloudflared`, runs
   `cloudflared tunnel --no-autoupdate --url ssh://localhost:2222`, and parses the
@@ -218,7 +329,9 @@ colabridge install --upgrade
 - **Session state**: `~/.config/colabridge/session.json` (mode 0600) holds the endpoint,
   API key, model, and ephemeral host/password for `chat`/`env`/`status`/`stop`/`logs`.
 - **Saved connection**: `~/.config/colabridge/connection.json` (mode 0600) remembers the
-  last host/password and preset/model so the wizard can offer to reconnect.
+  last host/password, preset/model, and cloud runtime metadata (`mode`, `gpu`, `runtime`).
+- **OAuth state**: `~/.config/colabridge/oauth_client.json` and `oauth_token.json` (mode
+  0600) store the Desktop OAuth client configuration and Google access/refresh tokens.
 
 More detail: [`docs/phases/mvp/overview.md`](docs/phases/mvp/overview.md) and
 [`docs/features/`](docs/features/).
@@ -233,7 +346,13 @@ More detail: [`docs/phases/mvp/overview.md`](docs/phases/mvp/overview.md) and
 - The session file contains the ephemeral Colab password and API key; it is written with
   mode `0600` and removed when `up` exits. The saved `connection.json` (also `0600`) keeps
   the last host/password until overwritten; delete it to forget the saved connection.
-- Never commit secrets, tokens, or `.env` files. `AGENTS.md` and `.env*` are gitignored.
+- Google OAuth client configuration and tokens (`oauth_client.json`, `oauth_token.json`)
+  are stored with mode `0600`. The refresh token grants Colab API access to your Google
+  account, so treat these files like passwords; `colabridge auth --logout` removes the
+  local token (revoke the app from your Google Account page if it was exposed).
+- The OAuth scope requested is `https://www.googleapis.com/auth/colaboratory`. Never commit
+  secrets, tokens, client secret JSON files, or `.env` files. `AGENTS.md` and `.env*` are
+  gitignored.
 
 ## Troubleshooting
 
@@ -241,8 +360,29 @@ More detail: [`docs/phases/mvp/overview.md`](docs/phases/mvp/overview.md) and
   `/content/colabridge/sshd.log` excerpt. If the port is busy, set another `SSH_PORT` in
   the config cell (e.g. `2223`) and re-run the bootstrap cell. Updating to the latest
   notebook fixes older cryptic failures by running sshd in the foreground with logs.
+- **`Google OAuth is not configured`** — run `colabridge auth` with your Desktop OAuth
+  client JSON/fields or set `COLABRIDGE_GOOGLE_CLIENT_ID` /
+  `COLABRIDGE_GOOGLE_CLIENT_SECRET` / `COLABRIDGE_GOOGLE_PROJECT_ID`.
+- **`Colab API request failed (403)`** — make sure the **Google Colab API** is enabled in
+  the Google Cloud project passed as `--project-id`, and that the OAuth consent screen
+  allows your Google account (add yourself as a test user while the app is in testing
+  mode). `x-goog-user-project` is sent automatically from the saved project ID.
+- **Google sign-in fails (`access_denied`, `invalid_grant`, or repeated sign-in)** —
+  check the OAuth client type is **Desktop app**, the consent screen includes the
+  `.../auth/colaboratory` scope, and your account is a test user or the app is published.
+  Testing-mode refresh tokens expire after 7 days; run `colabridge auth` again. If the
+  browser cannot be opened, `colabridge auth --no-browser` prints the URL.
+- **`Could not provision Colab runtime ... FAILED_PRECONDITION` / capacity or quota** —
+  Google has no GPU capacity for the chosen accelerator, your account quota is used up, or
+  you already have the maximum active runtimes. Try another `--gpu` (see
+  `colabridge cloud specs`), reuse a listed runtime (`colabridge cloud list`), delete old
+  runtimes (`colabridge cloud delete --all`), or retry later.
+- **`Timed out ... waiting for Colab runtime`** — runtime creation can be slow or queued in
+  the background; check `colabridge cloud list` or retry. The request uses a UUID
+  `requestId`, so repeating can reuse the same operation.
 - **`SSH authentication failed`** — the Colab notebook bootstrap cell was re-run (new
-  password) or the tunnel expired. Re-run it and use the new host/password.
+  password), the cloud runtime was re-bootstrapped, or the tunnel expired. Re-run the
+  bootstrap or let `colabridge --gpu` bootstrap again, and use the new host/password.
 - **`Could not connect to Colab through ...`** — the notebook runtime disconnected or
   cloudflared exited. Keep the Colab tab open (optionally run the keep-alive cell) and
   re-run the bootstrap cell; check `/content/colabridge/cloudflared.log` on Colab.
@@ -269,6 +409,9 @@ More detail: [`docs/phases/mvp/overview.md`](docs/phases/mvp/overview.md) and
   locally (the remote vLLM process may keep running, but the tunnel and forward are owned
   by that local command).
 - Tunnel hostname, SSH password, and API key are ephemeral per Colab session.
+- Automatic provisioning uses the official Colab API (`v1beta`) and requires an eligible
+  Google account plus a Cloud project/OAuth client; capacity and runtime quotas are
+  controlled by Google.
 - Only vLLM (OpenAI-compatible API) and SSH port forwarding are supported.
 
 ## Development
