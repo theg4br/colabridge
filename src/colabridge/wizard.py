@@ -9,6 +9,12 @@ from dataclasses import dataclass
 from typing import Any, Callable, Protocol
 
 from .cloudflared import normalize_tunnel_host
+from .colab_cloud import (
+    ColabCloudClient,
+    eligible_gpu_specs,
+    ensure_cloud_connection,
+    resolve_runtime_spec,
+)
 from .config import (
     DEFAULT_GPU_MEMORY_UTILIZATION,
     DEFAULT_LOCAL_PORT,
@@ -20,6 +26,13 @@ from .config import (
 )
 from .connection import ParsedConnection, parse_connection_text
 from .errors import ColabridgeError
+from .google_auth import (
+    OAuthClientConfig,
+    ensure_google_auth,
+    load_oauth_client_config,
+    oauth_client_values,
+    save_oauth_client_config,
+)
 from .serve import UpOptions, run_up
 from .state import load_connection, save_connection
 
@@ -186,6 +199,128 @@ def _parse_extra_args(value: str) -> tuple[str, ...]:
         return tuple(shlex.split(stripped))
     except ValueError as exc:
         raise ColabridgeError(f"Could not parse extra vLLM arguments: {exc}") from exc
+
+
+def ensure_oauth_client(
+    prompter: Prompter,
+    *,
+    emit: Emit = print,
+) -> OAuthClientConfig:
+    """Load saved OAuth client settings, prompting once for any missing fields."""
+    existing = load_oauth_client_config()
+    if existing is not None:
+        return existing
+    values = oauth_client_values()
+    missing = [
+        field
+        for field in ("client_id", "client_secret", "project_id")
+        if not values.get(field)
+    ]
+    emit("")
+    emit("Automatic Colab access uses Google's official Colab API (one-time setup).")
+    emit("Enable the Colab API in a Google Cloud project and create a Desktop OAuth client:")
+    emit("  https://console.cloud.google.com/apis/api/colaboratory.googleapis.com")
+    emit("  https://console.cloud.google.com/auth/clients/create")
+    emit("You can also run 'colabridge auth' separately before using the wizard.")
+    emit("")
+    if "client_id" in missing:
+        values["client_id"] = _ask(
+            prompter,
+            "Google OAuth client ID:",
+            parser=lambda raw: _parse_required_text(raw, "OAuth client ID"),
+            emit=emit,
+        )
+    if "client_secret" in missing:
+        values["client_secret"] = _ask(
+            prompter,
+            "Google OAuth client secret:",
+            password=True,
+            parser=lambda raw: _parse_required_text(raw, "OAuth client secret"),
+            emit=emit,
+        )
+    if "project_id" in missing:
+        values["project_id"] = _ask(
+            prompter,
+            "Google Cloud project ID (with the Colab API enabled):",
+            default=str(values.get("project_id") or ""),
+            parser=lambda raw: _parse_required_text(raw, "Google Cloud project ID"),
+            emit=emit,
+        )
+    save_oauth_client_config(values)
+    config = load_oauth_client_config()
+    if config is None:
+        raise ColabridgeError("Google OAuth client configuration is incomplete.")
+    return config
+
+
+def _has_saved_credentials(saved: dict[str, Any]) -> bool:
+    if not saved.get("host") or not saved.get("password"):
+        return False
+    try:
+        normalize_tunnel_host(str(saved["host"]))
+    except ColabridgeError:
+        return False
+    return True
+
+
+def _provision_cloud(
+    prompter: Prompter,
+    *,
+    gpu: str | None,
+    saved: dict[str, Any],
+    emit: Emit,
+) -> tuple[ParsedConnection, dict[str, Any]]:
+    """Authenticate with Google, pick a GPU spec, and bootstrap the runtime."""
+    oauth_client = ensure_oauth_client(prompter, emit=emit)
+    emit("Signing in to Google for Colab API access...")
+    access_token = ensure_google_auth(interactive=True, emit=emit)
+    client = ColabCloudClient(access_token, oauth_client.project_id)
+    all_specs = client.list_runtime_specs()
+    eligible = eligible_gpu_specs(all_specs)
+    if gpu:
+        spec = resolve_runtime_spec(all_specs, gpu)
+    elif len(eligible) <= 1:
+        spec = resolve_runtime_spec(all_specs, None)
+    else:
+        default_spec = resolve_runtime_spec(all_specs, None)
+        saved_gpu = saved.get("gpu")
+        default_value = f"{default_spec.variant}|{default_spec.accelerator}|{default_spec.shape}"
+        if isinstance(saved_gpu, str) and saved_gpu.strip():
+            try:
+                saved_choice = resolve_runtime_spec(all_specs, saved_gpu)
+            except ColabridgeError:
+                pass
+            else:
+                default_value = (
+                    f"{saved_choice.variant}|{saved_choice.accelerator}|"
+                    f"{saved_choice.shape}"
+                )
+        choices = [
+            (
+                f"{candidate.variant}|{candidate.accelerator}|{candidate.shape}",
+                candidate.describe(),
+            )
+            for candidate in eligible
+        ]
+        selected = prompter.select("Choose a Colab GPU:", choices, default=default_value)
+        spec = next(
+            (
+                candidate
+                for candidate in eligible
+                if f"{candidate.variant}|{candidate.accelerator}|{candidate.shape}"
+                == selected
+            ),
+            None,
+        )
+        if spec is None:
+            raise ColabridgeError(f"Unknown Colab runtime selection {selected!r}.")
+    result = ensure_cloud_connection(client, spec=spec, emit=emit)
+    meta = {
+        "mode": "cloud",
+        "gpu": result.spec.accelerator,
+        "runtime": result.runtime.name,
+    }
+    return result.connection, meta
 
 
 def collect_connection(
@@ -451,6 +586,7 @@ def run_wizard(
     *,
     host: str | None = None,
     password: str | None = None,
+    gpu: str | None = None,
     preset: str | None = None,
     model: str | None = None,
     cloudflared: str | None = None,
@@ -460,6 +596,8 @@ def run_wizard(
     chat_launcher: Callable[[dict[str, Any]], None] | None = None,
 ) -> None:
     """Run the one-command interactive setup and chat experience."""
+    if gpu and (host or password):
+        raise ColabridgeError("Use either --gpu or --host/--password, not both.")
     if prompter is None:
         if not (sys.stdin.isatty() and sys.stdout.isatty()):
             raise ColabridgeError(
@@ -470,13 +608,52 @@ def run_wizard(
     chat_launcher = chat_launcher or _default_chat_launcher
     saved = load_connection() or {}
 
-    connection = collect_connection(
-        prompter,
-        host=host,
-        password=password,
-        saved=saved,
-        emit=emit,
-    )
+    cloud_meta: dict[str, Any] = {}
+    if host or password:
+        connection = collect_connection(
+            prompter,
+            host=host,
+            password=password,
+            saved=saved,
+            emit=emit,
+        )
+    elif gpu:
+        connection, cloud_meta = _provision_cloud(
+            prompter, gpu=gpu, saved=saved, emit=emit
+        )
+    else:
+        choices: list[tuple[str, str]] = [
+            (
+                "cloud",
+                "Automatic — create/reuse a Colab GPU via the official Colab API (recommended)",
+            )
+        ]
+        if _has_saved_credentials(saved):
+            normalized_saved = normalize_tunnel_host(str(saved["host"]))
+            choices.append(("saved", f"Use saved Colab connection — {normalized_saved}"))
+        choices.append(
+            ("manual", "Manual — paste Connection JSON or enter host/password")
+        )
+        method = prompter.select(
+            "How should colabridge connect to Colab?",
+            choices,
+            default="cloud",
+        )
+        if method == "cloud":
+            connection, cloud_meta = _provision_cloud(
+                prompter, gpu=None, saved=saved, emit=emit
+            )
+        elif method == "saved" and _has_saved_credentials(saved):
+            connection = ParsedConnection(
+                host=normalize_tunnel_host(str(saved["host"])),
+                password=str(saved["password"]),
+            )
+        else:
+            connection = collect_connection(
+                prompter,
+                saved=saved,
+                emit=emit,
+            )
 
     emit("")
     emit("Connect, pick a model, and start chatting.")
@@ -492,7 +669,10 @@ def run_wizard(
         )
         runtime = choose_runtime(prompter, model_choice, emit=emit)
         emit("")
-        emit(f"  Colab:   {connection.host}")
+        colab_line = f"  Colab:   {connection.host}"
+        if cloud_meta.get("gpu"):
+            colab_line += f" (cloud {cloud_meta['gpu']})"
+        emit(colab_line)
         emit(f"  Model:   {model_choice.model}")
         emit(f"  Context: {runtime.max_model_len} tokens")
         emit(
@@ -506,6 +686,7 @@ def run_wizard(
     profile: dict[str, Any] = {
         "host": connection.host,
         "password": connection.password,
+        **cloud_meta,
     }
     if model_choice.preset:
         profile["preset"] = model_choice.preset
