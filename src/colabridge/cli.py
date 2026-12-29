@@ -6,6 +6,7 @@ import functools
 import os
 import shlex
 import sys
+import webbrowser
 from pathlib import Path
 from typing import Any, Callable, List, Optional
 
@@ -15,6 +16,12 @@ from . import __version__
 from .chat import run_prompt, run_repl
 from .chat_ui import run_terminal_chat
 from .cloudflared import ensure_cloudflared, normalize_tunnel_host
+from .colab_cloud import (
+    ColabCloudClient,
+    CloudConnection,
+    eligible_gpu_specs,
+    ensure_cloud_connection,
+)
 from .config import (
     DEFAULT_GPU_MEMORY_UTILIZATION,
     DEFAULT_LOCAL_PORT,
@@ -26,6 +33,16 @@ from .config import (
     PRESETS,
 )
 from .errors import ColabridgeError
+from .google_auth import (
+    ensure_google_auth,
+    load_oauth_client_config,
+    login_oauth,
+    logout_google,
+    oauth_client_values,
+    oauth_status,
+    read_client_secrets_file,
+    save_oauth_client_config,
+)
 from .notebook import write_notebook
 from .remote import logs_command
 from .serve import (
@@ -36,14 +53,24 @@ from .serve import (
     stop_remote_server,
 )
 from .ssh import ParamikoSSH, SSHBackend
-from .state import clear_session, load_connection, load_session
-from .wizard import run_wizard
+from .state import (
+    clear_session,
+    load_connection,
+    load_session,
+    oauth_token_path,
+    save_connection,
+)
+from .wizard import QuestionaryPrompter, ensure_oauth_client, run_wizard
 
 app = typer.Typer(
     add_completion=False,
     no_args_is_help=False,
     help="Run models on Google Colab GPUs and reach them locally over an SSH tunnel.",
 )
+cloud_app = typer.Typer(
+    help="Manage Colab runtimes through the official Google Colab API."
+)
+app.add_typer(cloud_app, name="cloud")
 
 
 def handle_errors(func: Callable[..., Any]) -> Callable[..., Any]:
@@ -85,6 +112,7 @@ def _main_callback(
         _run_start(
             host=os.environ.get("COLABRIDGE_HOST"),
             password=os.environ.get("COLABRIDGE_PASSWORD"),
+            gpu=os.environ.get("COLABRIDGE_GPU"),
         )
 
 
@@ -93,6 +121,7 @@ def _run_start(
     *,
     host: Optional[str] = None,
     password: Optional[str] = None,
+    gpu: Optional[str] = None,
     preset: Optional[str] = None,
     model: Optional[str] = None,
     cloudflared: Optional[str] = None,
@@ -100,6 +129,7 @@ def _run_start(
     run_wizard(
         host=host,
         password=password,
+        gpu=gpu,
         preset=preset,
         model=model,
         cloudflared=cloudflared,
@@ -164,6 +194,37 @@ def _connect_backend(
     return ssh
 
 
+def _cloud_client_from_saved_auth(emit: Callable[[str], None] = typer.echo) -> ColabCloudClient:
+    """Build a Colab API client from saved OAuth configuration (non-interactive)."""
+    config = load_oauth_client_config()
+    if config is None:
+        raise ColabridgeError(
+            "Google OAuth is not configured. Run 'colabridge auth' first to enable the "
+            "official Colab API."
+        )
+    access_token = ensure_google_auth(interactive=False, emit=emit)
+    return ColabCloudClient(access_token, config.project_id)
+
+
+def _provision_cloud_for_up(
+    gpu: str, *, emit: Callable[[str], None] = typer.echo
+) -> CloudConnection:
+    client = _cloud_client_from_saved_auth(emit)
+    return ensure_cloud_connection(client, accelerator=gpu, emit=emit)
+
+
+def _gpu_option() -> Any:
+    return typer.Option(
+        None,
+        "--gpu",
+        envvar="COLABRIDGE_GPU",
+        help=(
+            "Provision/reuse a Colab GPU via the official Colab API (e.g. T4, L4, A100) "
+            "instead of --host/--password."
+        ),
+    )
+
+
 def _host_option() -> Any:
     return typer.Option(
         None,
@@ -195,6 +256,7 @@ def _cloudflared_option() -> Any:
 def up(
     host: Optional[str] = _host_option(),
     password: Optional[str] = _password_option(),
+    gpu: Optional[str] = _gpu_option(),
     model: Optional[str] = typer.Option(
         None, "--model", help="HuggingFace model ID, e.g. Qwen/Qwen2.5-3B-Instruct."
     ),
@@ -258,7 +320,31 @@ def up(
     cloudflared: Optional[str] = _cloudflared_option(),
 ) -> None:
     """Connect to Colab, install vLLM if needed, start a model, and forward the API."""
-    resolved_host, resolved_password = resolve_credentials(host, password)
+    if gpu and (host or password):
+        raise ColabridgeError("Use either --gpu or --host/--password, not both.")
+    if gpu:
+        cloud_result = _provision_cloud_for_up(gpu, emit=typer.echo)
+        resolved_host = cloud_result.connection.host
+        resolved_password = cloud_result.connection.password
+        profile = load_connection() or {}
+        profile.update(
+            {
+                "host": resolved_host,
+                "password": resolved_password,
+                "mode": "cloud",
+                "gpu": cloud_result.spec.accelerator,
+                "runtime": cloud_result.runtime.name,
+            }
+        )
+        if preset:
+            profile["preset"] = preset
+            profile.pop("model", None)
+        elif model:
+            profile["model"] = model
+            profile.pop("preset", None)
+        save_connection(profile)
+    else:
+        resolved_host, resolved_password = resolve_credentials(host, password)
     options = UpOptions(
         host=resolved_host,
         password=resolved_password,
@@ -301,6 +387,7 @@ def up(
 def start(
     host: Optional[str] = _host_option(),
     password: Optional[str] = _password_option(),
+    gpu: Optional[str] = _gpu_option(),
     preset: Optional[str] = typer.Option(
         None, "--preset", help="Preset to use (skips the model picker)."
     ),
@@ -313,10 +400,192 @@ def start(
     _run_start(
         host=host,
         password=password,
+        gpu=gpu,
         preset=preset,
         model=model,
         cloudflared=cloudflared,
     )
+
+
+@app.command()
+@handle_errors
+def auth(
+    client_id: Optional[str] = typer.Option(
+        None,
+        "--client-id",
+        envvar="COLABRIDGE_GOOGLE_CLIENT_ID",
+        help="Google OAuth desktop client ID.",
+    ),
+    client_secret: Optional[str] = typer.Option(
+        None,
+        "--client-secret",
+        envvar="COLABRIDGE_GOOGLE_CLIENT_SECRET",
+        help="Google OAuth desktop client secret.",
+    ),
+    project_id: Optional[str] = typer.Option(
+        None,
+        "--project-id",
+        envvar="COLABRIDGE_GOOGLE_PROJECT_ID",
+        help="Google Cloud project ID with the Colab API enabled.",
+    ),
+    client_secrets: Optional[Path] = typer.Option(
+        None,
+        "--client-secrets",
+        help="Path to a downloaded Google OAuth desktop-client JSON file.",
+    ),
+    status: bool = typer.Option(
+        False, "--status", help="Show OAuth configuration and sign-in status."
+    ),
+    logout: bool = typer.Option(
+        False, "--logout", help="Forget the saved Google token (keeps client config)."
+    ),
+    no_browser: bool = typer.Option(
+        False,
+        "--no-browser",
+        help="Print the Google sign-in URL instead of opening a browser automatically.",
+    ),
+) -> None:
+    """Configure and sign in to Google for the official Colab API."""
+    if status and logout:
+        raise ColabridgeError("Use either --status or --logout, not both.")
+    if logout:
+        removed = logout_google()
+        if removed:
+            typer.echo("Signed out of Google (saved OAuth client configuration kept).")
+        else:
+            typer.echo("No saved Google sign-in to remove.")
+        return
+    if status:
+        info = oauth_status()
+        if info["configured"]:
+            typer.echo(
+                f"Google OAuth client: configured (project {info['project_id']})"
+            )
+        else:
+            typer.echo("Google OAuth client: not configured")
+        if info["signed_in"]:
+            refresh = "refresh token saved" if info["refresh_token"] else "no refresh token"
+            validity = "expired" if info["expired"] else "access token valid"
+            typer.echo(f"Google sign-in: signed in ({refresh}; {validity})")
+        else:
+            typer.echo("Google sign-in: not signed in")
+        return
+
+    values = oauth_client_values()
+    if client_secrets is not None:
+        values.update(read_client_secrets_file(client_secrets))
+    if client_id and client_id.strip():
+        values["client_id"] = client_id.strip()
+    if client_secret and client_secret.strip():
+        values["client_secret"] = client_secret.strip()
+    if project_id and project_id.strip():
+        values["project_id"] = project_id.strip()
+    if values:
+        save_oauth_client_config(values)
+
+    config = load_oauth_client_config()
+    if config is None:
+        missing = [
+            field
+            for field in ("client_id", "client_secret", "project_id")
+            if not values.get(field)
+        ]
+        if not (sys.stdin.isatty() and sys.stdout.isatty()):
+            raise ColabridgeError(
+                "Missing Google OAuth setup: "
+                + ", ".join(missing)
+                + ". Pass --client-id/--client-secret/--project-id, set "
+                "COLABRIDGE_GOOGLE_CLIENT_ID/COLABRIDGE_GOOGLE_CLIENT_SECRET/"
+                "COLABRIDGE_GOOGLE_PROJECT_ID, or use --client-secrets FILE."
+            )
+        config = ensure_oauth_client(QuestionaryPrompter(), emit=typer.echo)
+
+    open_browser = (lambda url: False) if no_browser else webbrowser.open
+    login_oauth(config, emit=typer.echo, open_browser=open_browser)
+    typer.echo(f"Signed in to Google. Token saved to {oauth_token_path()}.")
+
+
+@cloud_app.command("specs")
+@handle_errors
+def cloud_specs() -> None:
+    """List Colab runtime specs and whether this account is eligible."""
+    client = _cloud_client_from_saved_auth()
+    specs = client.list_runtime_specs()
+    if not specs:
+        typer.echo("No Colab runtime specs returned.")
+        return
+    typer.echo(
+        f"{'ACCELERATOR':<14} {'VARIANT':<10} {'SHAPE':<12} {'ELIGIBLE':<8} GPU"
+    )
+    gpu_specs = {id(spec) for spec in eligible_gpu_specs(specs)}
+    for spec in specs:
+        variant = spec.variant.removeprefix("VARIANT_").lower()
+        shape = spec.shape.removeprefix("SHAPE_").lower()
+        marker = " yes" if id(spec) in gpu_specs else ""
+        typer.echo(
+            f"{spec.accelerator:<14} {variant:<10} {shape:<12} "
+            f"{str(spec.eligible):<8}{marker}"
+        )
+
+
+@cloud_app.command("list")
+@handle_errors
+def cloud_list() -> None:
+    """List Colab runtimes assigned to the signed-in Google account."""
+    client = _cloud_client_from_saved_auth()
+    runtimes = client.list_runtimes()
+    if not runtimes:
+        typer.echo("No Colab runtimes assigned to this account.")
+        return
+    typer.echo(f"{'RUNTIME':<36} {'ACCELERATOR':<14} {'VARIANT':<10} SHAPE")
+    for runtime in runtimes:
+        variant = runtime.spec.variant.removeprefix("VARIANT_").lower()
+        shape = runtime.spec.shape.removeprefix("SHAPE_").lower()
+        typer.echo(
+            f"{runtime.name:<36} {runtime.spec.accelerator:<14} {variant:<10} {shape}"
+        )
+
+
+@cloud_app.command("delete")
+@handle_errors
+def cloud_delete(
+    runtime: Optional[str] = typer.Argument(
+        None, help="Runtime name to delete (e.g. runtimes/colabridge-abc123)."
+    ),
+    all_runtimes: bool = typer.Option(
+        False, "--all", help="Delete all Colab runtimes assigned to this account."
+    ),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation."),
+) -> None:
+    """Delete Colab runtime(s), freeing their GPU and disk."""
+    if runtime and all_runtimes:
+        raise ColabridgeError("Pass either a runtime name or --all, not both.")
+    if not runtime and not all_runtimes:
+        raise ColabridgeError(
+            "Pass a runtime name (runtimes/...) or --all. Use 'colabridge cloud list' "
+            "to see active runtimes."
+        )
+    client = _cloud_client_from_saved_auth()
+    if all_runtimes:
+        names = [item.name for item in client.list_runtimes()]
+        if not names:
+            typer.echo("No Colab runtimes to delete.")
+            return
+        if not yes and not typer.confirm(
+            f"Delete {len(names)} Colab runtime(s) and all their files/sessions?"
+        ):
+            typer.echo("Cancelled.")
+            return
+        for name in names:
+            client.delete_runtime(name)
+            typer.echo(f"Deleted {name}")
+        return
+    name = runtime if runtime.startswith("runtimes/") else f"runtimes/{runtime}"
+    if not yes and not typer.confirm(f"Delete {name} and all its files/sessions?"):
+        typer.echo("Cancelled.")
+        return
+    client.delete_runtime(name)
+    typer.echo(f"Deleted {name}")
 
 
 @app.command()

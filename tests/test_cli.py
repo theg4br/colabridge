@@ -8,12 +8,20 @@ import pytest
 from typer.testing import CliRunner
 
 from colabridge import __version__, cli
+from colabridge.colab_cloud import CloudConnection, RuntimeInfo, RuntimeSpec
 from colabridge.config import PRESETS
+from colabridge.connection import ParsedConnection
 from colabridge.errors import ColabridgeError
 from colabridge.state import (
     clear_connection,
+    load_connection,
+    load_oauth_client,
+    load_oauth_token,
     load_session,
+    oauth_token_path,
     save_connection,
+    save_oauth_client,
+    save_oauth_token,
     save_session,
 )
 from helpers import FakeBackend
@@ -29,6 +37,10 @@ def isolated_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
         "COLABRIDGE_HOST",
         "COLABRIDGE_PASSWORD",
         "COLABRIDGE_API_KEY",
+        "COLABRIDGE_GPU",
+        "COLABRIDGE_GOOGLE_CLIENT_ID",
+        "COLABRIDGE_GOOGLE_CLIENT_SECRET",
+        "COLABRIDGE_GOOGLE_PROJECT_ID",
         "HF_TOKEN",
     ):
         monkeypatch.delenv(name, raising=False)
@@ -378,6 +390,8 @@ def test_help_still_works_and_lists_commands() -> None:
     assert "Commands" in result.output
     assert "start" in result.output
     assert "up" in result.output
+    assert "auth" in result.output
+    assert "cloud" in result.output
 
 
 def test_bare_invocation_runs_start_wizard(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -393,6 +407,7 @@ def test_bare_invocation_runs_start_wizard(monkeypatch: pytest.MonkeyPatch) -> N
     assert "wizard output" in result.output
     assert captured["host"] is None
     assert captured["password"] is None
+    assert captured["gpu"] is None
     assert captured["preset"] is None
     assert captured["model"] is None
     assert captured["cloudflared"] is None
@@ -558,3 +573,407 @@ def test_install_command_calls_install_only(monkeypatch: pytest.MonkeyPatch) -> 
     assert captured["kwargs"]["upgrade"] is True
     assert captured["kwargs"]["cloudflared"] == "/bin/cf"
     assert callable(captured["kwargs"]["emit"])
+
+
+def test_start_command_passes_gpu_and_bare_uses_env_gpu(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, Any] = {}
+    monkeypatch.setattr(cli, "run_wizard", lambda **kwargs: captured.update(kwargs))
+
+    result = runner.invoke(cli.app, ["start", "--gpu", "L4"])
+    assert result.exit_code == 0, _out(result)
+    assert captured["gpu"] == "L4"
+    assert captured["host"] is None
+    assert captured["password"] is None
+
+    monkeypatch.setenv("COLABRIDGE_GPU", "T4")
+    result2 = runner.invoke(cli.app, [])
+    assert result2.exit_code == 0, _out(result2)
+    assert captured["gpu"] == "T4"
+
+
+def _cloud_result(accelerator: str = "T4") -> CloudConnection:
+    spec = RuntimeSpec("VARIANT_GPU", accelerator, "SHAPE_STANDARD", True)
+    return CloudConnection(
+        connection=ParsedConnection(
+            host="cloud.trycloudflare.com", password="cloud-pw"
+        ),
+        runtime=RuntimeInfo("runtimes/rt-1", spec),
+        spec=spec,
+    )
+
+
+def test_up_gpu_provisions_cloud_updates_profile_and_runs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    save_connection(
+        {
+            "host": "old.trycloudflare.com",
+            "password": "old-pw",
+            "model": "old/model",
+            "extra": "keep",
+        }
+    )
+    captured: dict[str, Any] = {}
+
+    def fake_provision(gpu: str, *, emit: Any) -> CloudConnection:
+        captured["gpu"] = gpu
+        emit("provisioning cloud runtime")
+        return _cloud_result(gpu)
+
+    def fake_run_up(options: Any, emit: Any, on_ready: Any = None) -> None:
+        captured["options"] = options
+        captured["on_ready"] = on_ready
+
+    monkeypatch.setattr(cli, "_provision_cloud_for_up", fake_provision)
+    monkeypatch.setattr(cli, "run_up", fake_run_up)
+    result = runner.invoke(
+        cli.app, ["up", "--gpu", "T4", "--preset", "qwen2.5-3b"]
+    )
+    assert result.exit_code == 0, _out(result)
+    assert "provisioning cloud runtime" in result.output
+    assert captured["gpu"] == "T4"
+    options = captured["options"]
+    assert options.host == "cloud.trycloudflare.com"
+    assert options.password == "cloud-pw"
+    assert options.preset == "qwen2.5-3b"
+    assert captured["on_ready"] is None
+    assert load_connection() == {
+        "host": "cloud.trycloudflare.com",
+        "password": "cloud-pw",
+        "extra": "keep",
+        "mode": "cloud",
+        "gpu": "T4",
+        "runtime": "runtimes/rt-1",
+        "preset": "qwen2.5-3b",
+    }
+
+
+def test_up_gpu_uses_env_and_rejects_mixed_credentials(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("COLABRIDGE_GPU", "L4")
+    captured: dict[str, Any] = {}
+
+    def fake_provision(gpu: str, *, emit: Any) -> CloudConnection:
+        captured["gpu"] = gpu
+        return _cloud_result(gpu)
+
+    monkeypatch.setattr(cli, "_provision_cloud_for_up", fake_provision)
+    monkeypatch.setattr(
+        cli, "run_up", lambda options, emit, on_ready=None: captured.update(options=options)
+    )
+    result = runner.invoke(cli.app, ["up"])
+    assert result.exit_code == 0, _out(result)
+    assert captured["gpu"] == "L4"
+    assert captured["options"].host == "cloud.trycloudflare.com"
+
+    result2 = runner.invoke(
+        cli.app, ["up", "--gpu", "T4", "--host", "abc.trycloudflare.com"]
+    )
+    assert result2.exit_code == 1
+    assert "Use either --gpu or --host/--password" in _out(result2)
+
+
+def test_up_gpu_reports_missing_google_auth(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def failing(gpu: str, *, emit: Any) -> CloudConnection:
+        raise ColabridgeError("Google OAuth is not configured. Run 'colabridge auth'.")
+
+    monkeypatch.setattr(cli, "_provision_cloud_for_up", failing)
+    result = runner.invoke(cli.app, ["up", "--gpu", "T4"])
+    assert result.exit_code == 1
+    assert "Error: Google OAuth is not configured" in _out(result)
+
+
+def test_cloud_client_from_saved_auth(monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(ColabridgeError, match="Google OAuth is not configured"):
+        cli._cloud_client_from_saved_auth()
+
+    save_oauth_client(
+        {"client_id": "cid", "client_secret": "secret", "project_id": "proj-9"}
+    )
+    captured: dict[str, Any] = {}
+
+    def fake_ensure(*, interactive: bool, emit: Any) -> str:
+        captured["interactive"] = interactive
+        return "token-9"
+
+    monkeypatch.setattr(cli, "ensure_google_auth", fake_ensure)
+    client = cli._cloud_client_from_saved_auth()
+    assert client.access_token == "token-9"
+    assert client.project_id == "proj-9"
+    assert captured["interactive"] is False
+
+
+class FakeCloudApiClient:
+    def __init__(
+        self,
+        *,
+        specs: list[RuntimeSpec] | None = None,
+        runtimes: list[RuntimeInfo] | None = None,
+    ) -> None:
+        self.specs = specs or []
+        self.runtimes = runtimes or []
+        self.deleted: list[str] = []
+
+    def list_runtime_specs(self) -> list[RuntimeSpec]:
+        return self.specs
+
+    def list_runtimes(self) -> list[RuntimeInfo]:
+        return self.runtimes
+
+    def delete_runtime(self, name: str, *, allow_missing: bool = True) -> None:
+        self.deleted.append(name)
+
+
+def test_auth_status_unconfigured() -> None:
+    result = runner.invoke(cli.app, ["auth", "--status"])
+    assert result.exit_code == 0, _out(result)
+    assert "Google OAuth client: not configured" in result.output
+    assert "Google sign-in: not signed in" in result.output
+
+
+def test_auth_flags_save_client_and_login(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, Any] = {}
+
+    def fake_login(config: Any, *, emit: Any, open_browser: Any) -> dict[str, Any]:
+        captured["config"] = config
+        captured["emit"] = emit
+        captured["open_browser"] = open_browser
+        emit("fake sign-in")
+        return {"access_token": "tok"}
+
+    monkeypatch.setattr(cli, "login_oauth", fake_login)
+    result = runner.invoke(
+        cli.app,
+        [
+            "auth",
+            "--client-id",
+            "cid",
+            "--client-secret",
+            "csecret",
+            "--project-id",
+            "proj-1",
+            "--no-browser",
+        ],
+    )
+    assert result.exit_code == 0, _out(result)
+    assert "fake sign-in" in result.output
+    assert str(oauth_token_path()) in result.output
+    assert load_oauth_client() == {
+        "client_id": "cid",
+        "client_secret": "csecret",
+        "project_id": "proj-1",
+    }
+    assert captured["config"].client_id == "cid"
+    assert captured["config"].project_id == "proj-1"
+    assert captured["open_browser"]("https://example.test") is False
+
+
+def test_auth_client_secrets_file_and_env_values(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    logins: list[Any] = []
+
+    def fake_login(config: Any, *, emit: Any, open_browser: Any) -> dict[str, Any]:
+        logins.append(config)
+        return {"access_token": "tok"}
+
+    monkeypatch.setattr(cli, "login_oauth", fake_login)
+    secrets_file = tmp_path / "client-secrets.json"
+    secrets_file.write_text(
+        json.dumps(
+            {
+                "installed": {
+                    "client_id": "file-cid",
+                    "client_secret": "file-secret",
+                    "project_id": "file-proj",
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    result = runner.invoke(
+        cli.app, ["auth", "--client-secrets", str(secrets_file), "--no-browser"]
+    )
+    assert result.exit_code == 0, _out(result)
+    assert load_oauth_client() == {
+        "client_id": "file-cid",
+        "client_secret": "file-secret",
+        "project_id": "file-proj",
+    }
+    assert logins[-1].client_id == "file-cid"
+
+    # Environment overrides are stored when 'auth' runs.
+    monkeypatch.setenv("COLABRIDGE_GOOGLE_CLIENT_ID", "env-cid")
+    monkeypatch.setenv("COLABRIDGE_GOOGLE_CLIENT_SECRET", "env-secret")
+    monkeypatch.setenv("COLABRIDGE_GOOGLE_PROJECT_ID", "env-proj")
+    result2 = runner.invoke(cli.app, ["auth", "--no-browser"])
+    assert result2.exit_code == 0, _out(result2)
+    assert load_oauth_client() == {
+        "client_id": "env-cid",
+        "client_secret": "env-secret",
+        "project_id": "env-proj",
+    }
+    assert logins[-1].project_id == "env-proj"
+
+
+def test_auth_missing_setup_non_interactive_fails() -> None:
+    result = runner.invoke(cli.app, ["auth"])
+    # CliRunner is not a TTY, so missing flags/config must fail with guidance instead of hanging.
+    assert result.exit_code == 1
+    output = _out(result)
+    assert "Missing Google OAuth setup" in output
+    assert "client_id, client_secret, project_id" in output
+    assert "COLABRIDGE_GOOGLE_CLIENT_ID" in output
+
+
+def test_auth_status_signed_in_logout_and_conflicting_flags(
+    tmp_path: Path,
+) -> None:
+    save_oauth_client(
+        {"client_id": "cid", "client_secret": "secret", "project_id": "proj-1"}
+    )
+    import time
+
+    save_oauth_token(
+        {
+            "access_token": "tok",
+            "refresh_token": "ref",
+            "expires_at": int(time.time()) + 3600,
+        }
+    )
+    result = runner.invoke(cli.app, ["auth", "--status"])
+    assert result.exit_code == 0, _out(result)
+    assert "configured (project proj-1)" in result.output
+    assert "signed in (refresh token saved; access token valid)" in result.output
+
+    result2 = runner.invoke(cli.app, ["auth", "--logout"])
+    assert result2.exit_code == 0, _out(result2)
+    assert "Signed out of Google" in result2.output
+    assert load_oauth_token() is None
+    assert load_oauth_client() is not None
+
+    result3 = runner.invoke(cli.app, ["auth", "--logout"])
+    assert result3.exit_code == 0, _out(result3)
+    assert "No saved Google sign-in" in result3.output
+
+    result4 = runner.invoke(cli.app, ["auth", "--status", "--logout"])
+    assert result4.exit_code == 1
+    assert "Use either --status or --logout" in _out(result4)
+
+
+def test_cloud_specs_command(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = FakeCloudApiClient(
+        specs=[
+            RuntimeSpec("VARIANT_GPU", "T4", "SHAPE_STANDARD", True),
+            RuntimeSpec("VARIANT_GPU", "A100", "SHAPE_HIGHMEM", False),
+            RuntimeSpec("VARIANT_CPU", "NONE", "SHAPE_STANDARD", True),
+        ]
+    )
+    monkeypatch.setattr(cli, "_cloud_client_from_saved_auth", lambda: fake)
+    result = runner.invoke(cli.app, ["cloud", "specs"])
+    assert result.exit_code == 0, _out(result)
+    lines = result.output.splitlines()
+    t4_line = next(line for line in lines if line.startswith("T4"))
+    assert "gpu" in t4_line
+    assert "standard" in t4_line
+    assert t4_line.rstrip().endswith("yes")
+    a100_line = next(line for line in lines if line.startswith("A100"))
+    assert "highmem" in a100_line
+    assert "False" in a100_line
+    assert not a100_line.rstrip().endswith("yes")
+    cpu_line = next(line for line in lines if line.startswith("NONE"))
+    assert "cpu" in cpu_line
+    assert not cpu_line.rstrip().endswith("yes")
+
+    monkeypatch.setattr(cli, "_cloud_client_from_saved_auth", lambda: FakeCloudApiClient())
+    empty = runner.invoke(cli.app, ["cloud", "specs"])
+    assert empty.exit_code == 0, _out(empty)
+    assert "No Colab runtime specs returned." in empty.output
+
+
+def test_cloud_list_command(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = FakeCloudApiClient(
+        runtimes=[
+            RuntimeInfo(
+                "runtimes/rt-1", RuntimeSpec("VARIANT_GPU", "L4", "SHAPE_STANDARD")
+            ),
+            RuntimeInfo(
+                "runtimes/rt-2",
+                RuntimeSpec("VARIANT_GPU", "T4", "SHAPE_HIGHMEM"),
+            ),
+        ]
+    )
+    monkeypatch.setattr(cli, "_cloud_client_from_saved_auth", lambda: fake)
+    result = runner.invoke(cli.app, ["cloud", "list"])
+    assert result.exit_code == 0, _out(result)
+    assert "runtimes/rt-1" in result.output
+    assert "runtimes/rt-2" in result.output
+    assert "L4" in result.output
+    assert "highmem" in result.output
+
+    monkeypatch.setattr(cli, "_cloud_client_from_saved_auth", lambda: FakeCloudApiClient())
+    empty = runner.invoke(cli.app, ["cloud", "list"])
+    assert empty.exit_code == 0, _out(empty)
+    assert "No Colab runtimes assigned to this account." in empty.output
+
+
+def test_cloud_list_requires_saved_auth() -> None:
+    result = runner.invoke(cli.app, ["cloud", "list"])
+    assert result.exit_code == 1
+    assert "Google OAuth is not configured" in _out(result)
+    assert "colabridge auth" in _out(result)
+
+
+def test_cloud_delete_command(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = FakeCloudApiClient()
+    monkeypatch.setattr(cli, "_cloud_client_from_saved_auth", lambda: fake)
+
+    missing = runner.invoke(cli.app, ["cloud", "delete"])
+    assert missing.exit_code == 1
+    assert "Pass a runtime name" in _out(missing)
+
+    both = runner.invoke(cli.app, ["cloud", "delete", "rt-1", "--all"])
+    assert both.exit_code == 1
+    assert "either a runtime name or --all" in _out(both)
+
+    result = runner.invoke(cli.app, ["cloud", "delete", "rt-1", "--yes"])
+    assert result.exit_code == 0, _out(result)
+    assert fake.deleted == ["runtimes/rt-1"]
+    assert "Deleted runtimes/rt-1" in result.output
+
+    result2 = runner.invoke(
+        cli.app, ["cloud", "delete", "runtimes/rt-2", "--yes"]
+    )
+    assert result2.exit_code == 0, _out(result2)
+    assert fake.deleted[-1] == "runtimes/rt-2"
+
+    declined = runner.invoke(cli.app, ["cloud", "delete", "rt-3"], input="n\n")
+    assert declined.exit_code == 0, _out(declined)
+    assert "Cancelled." in declined.output
+    assert fake.deleted == ["runtimes/rt-1", "runtimes/rt-2"]
+
+
+def test_cloud_delete_all_command(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = FakeCloudApiClient(
+        runtimes=[
+            RuntimeInfo("runtimes/a", RuntimeSpec("VARIANT_GPU", "T4", "SHAPE_STANDARD")),
+            RuntimeInfo("runtimes/b", RuntimeSpec("VARIANT_GPU", "L4", "SHAPE_STANDARD")),
+        ]
+    )
+    monkeypatch.setattr(cli, "_cloud_client_from_saved_auth", lambda: fake)
+    result = runner.invoke(cli.app, ["cloud", "delete", "--all", "--yes"])
+    assert result.exit_code == 0, _out(result)
+    assert fake.deleted == ["runtimes/a", "runtimes/b"]
+    assert "Deleted runtimes/a" in result.output
+    assert "Deleted runtimes/b" in result.output
+
+    empty_fake = FakeCloudApiClient()
+    monkeypatch.setattr(cli, "_cloud_client_from_saved_auth", lambda: empty_fake)
+    empty = runner.invoke(cli.app, ["cloud", "delete", "--all", "--yes"])
+    assert empty.exit_code == 0, _out(empty)
+    assert "No Colab runtimes to delete." in empty.output

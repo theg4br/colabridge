@@ -96,6 +96,13 @@ API) and consume that endpoint from their local machine over an SSH tunnel, usin
   JSON/commands, saves the last connection for reuse (0600), and opens the terminal chat UI
   by default; `colabridge up` remains available for scripted/non-interactive use.
 
+## Post-MVP extension
+
+Automatic runtime provisioning through the official Google Colab API + OAuth desktop flow
+(including `colabridge auth`, `up --gpu`, and the wizard's default cloud connection) is
+documented in `docs/phases/cloud-automation/overview.md` and
+`docs/features/cloud-api/overview.md`. The manual notebook flow remains supported.
+
 ## Security notes
 
 - The tunnel is public: anyone with the `*.trycloudflare.com` hostname can reach the SSH

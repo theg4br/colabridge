@@ -11,6 +11,8 @@ from .config import get_config_dir
 
 SESSION_FILENAME = "session.json"
 CONNECTION_FILENAME = "connection.json"
+OAUTH_CLIENT_FILENAME = "oauth_client.json"
+OAUTH_TOKEN_FILENAME = "oauth_token.json"
 
 
 def session_path() -> Path:
@@ -21,6 +23,16 @@ def session_path() -> Path:
 def connection_path() -> Path:
     """Path of the saved Colab connection profile."""
     return get_config_dir() / CONNECTION_FILENAME
+
+
+def oauth_client_path() -> Path:
+    """Path of the saved Google OAuth desktop-client configuration."""
+    return get_config_dir() / OAUTH_CLIENT_FILENAME
+
+
+def oauth_token_path() -> Path:
+    """Path of the saved Google OAuth token."""
+    return get_config_dir() / OAUTH_TOKEN_FILENAME
 
 
 def _write_private_json(path: Path, data: dict[str, Any]) -> Path:
@@ -78,6 +90,46 @@ def save_connection(data: dict[str, Any]) -> Path:
 def load_connection() -> dict[str, Any] | None:
     """Read the saved Colab connection profile, if any."""
     return _read_json(connection_path())
+
+
+def save_oauth_client(data: dict[str, Any]) -> Path:
+    """Persist the Google OAuth client configuration with owner-only permissions."""
+    return _write_private_json(oauth_client_path(), data)
+
+
+def load_oauth_client() -> dict[str, Any] | None:
+    """Read the saved Google OAuth client configuration, if any."""
+    return _read_json(oauth_client_path())
+
+
+def save_oauth_token(data: dict[str, Any]) -> Path:
+    """Persist the Google OAuth token with owner-only permissions."""
+    return _write_private_json(oauth_token_path(), data)
+
+
+def load_oauth_token() -> dict[str, Any] | None:
+    """Read the saved Google OAuth token, if any."""
+    return _read_json(oauth_token_path())
+
+
+def clear_oauth_token() -> bool:
+    """Delete the saved Google OAuth token."""
+    path = oauth_token_path()
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def clear_oauth_client() -> bool:
+    """Delete the saved Google OAuth client configuration."""
+    path = oauth_client_path()
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        return False
+    return True
 
 
 def clear_connection() -> bool:

@@ -8,8 +8,11 @@ from typing import Any
 import pytest
 
 from colabridge import wizard
+from colabridge.colab_cloud import CloudConnection, RuntimeInfo, RuntimeSpec
 from colabridge.config import PRESETS
+from colabridge.connection import ParsedConnection
 from colabridge.errors import ColabridgeError
+from colabridge.google_auth import load_oauth_client_config, save_oauth_client_config
 from colabridge.state import load_connection, save_connection
 
 
@@ -21,6 +24,10 @@ def isolated_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
         "COLABRIDGE_HOST",
         "COLABRIDGE_PASSWORD",
         "COLABRIDGE_API_KEY",
+        "COLABRIDGE_GPU",
+        "COLABRIDGE_GOOGLE_CLIENT_ID",
+        "COLABRIDGE_GOOGLE_CLIENT_SECRET",
+        "COLABRIDGE_GOOGLE_PROJECT_ID",
         "HF_TOKEN",
     ):
         monkeypatch.delenv(name, raising=False)
@@ -91,7 +98,7 @@ class FakeRunner:
 def test_run_wizard_quick_chat_paste_json() -> None:
     prompter = FakePrompter(
         texts=[_json_connection()],
-        selects=["preset:qwen2.5-1.5b", "chat"],
+        selects=["manual", "preset:qwen2.5-1.5b", "chat"],
         confirms=[True],
     )
     runner = FakeRunner()
@@ -132,7 +139,9 @@ def test_run_wizard_quick_chat_paste_json() -> None:
         "password": "pw",
         "preset": "qwen2.5-1.5b",
     }
-    model_default = prompter.select_calls[0][2]
+    assert prompter.select_calls[0][0] == "How should colabridge connect to Colab?"
+    assert prompter.select_calls[0][2] == "cloud"
+    model_default = prompter.select_calls[1][2]
     assert model_default == "preset:qwen2.5-3b"
 
 
@@ -145,8 +154,8 @@ def test_run_wizard_reuses_saved_connection_and_server_mode() -> None:
         }
     )
     prompter = FakePrompter(
-        selects=["preset:qwen2.5-1.5b", "server"],
-        confirms=[True, True],
+        selects=["saved", "preset:qwen2.5-1.5b", "server"],
+        confirms=[True],
     )
     runner = FakeRunner()
     chats: list[dict[str, Any]] = []
@@ -158,8 +167,10 @@ def test_run_wizard_reuses_saved_connection_and_server_mode() -> None:
         chat_launcher=chats.append,
     )
 
-    assert prompter.confirm_calls[0][0].startswith("Use saved Colab connection")
-    assert prompter.select_calls[0][2] == "preset:qwen2.5-1.5b"
+    connection_choices = [value for value, _ in prompter.select_calls[0][1]]
+    assert connection_choices == ["cloud", "saved", "manual"]
+    assert prompter.select_calls[0][2] == "cloud"
+    assert prompter.select_calls[1][2] == "preset:qwen2.5-1.5b"
     call = runner.calls[0]
     assert call["options"].host == "saved.trycloudflare.com"
     assert call["options"].password == "saved-pw"
@@ -217,7 +228,7 @@ def test_run_wizard_explicit_credentials_and_forced_preset_custom_runtime() -> N
 def test_run_wizard_custom_model_flow() -> None:
     prompter = FakePrompter(
         texts=[_json_connection(), "org/custom-model", "4096", "hf-token-123"],
-        selects=["custom", "chat"],
+        selects=["manual", "custom", "chat"],
         confirms=[True],
     )
     runner = FakeRunner()
@@ -247,7 +258,7 @@ def test_run_wizard_custom_model_skips_token_prompt_when_env_set(
     monkeypatch.setenv("HF_TOKEN", "env-token")
     prompter = FakePrompter(
         texts=[_json_connection(), "org/model", "2048"],
-        selects=["custom", "server"],
+        selects=["manual", "custom", "server"],
         confirms=[True],
     )
     runner = FakeRunner()
@@ -269,7 +280,7 @@ def test_run_wizard_custom_model_skips_token_prompt_when_env_set(
 def test_run_wizard_manual_host_and_password_when_paste_blank() -> None:
     prompter = FakePrompter(
         texts=["", "https://manual.trycloudflare.com", "manual-pw"],
-        selects=["preset:smollm2-1.7b", "server"],
+        selects=["manual", "preset:smollm2-1.7b", "server"],
         confirms=[True],
     )
     runner = FakeRunner()
@@ -299,7 +310,7 @@ def test_run_wizard_reprompts_invalid_paste_and_values() -> None:
             "unterminated '",
             "--enforce-eager",
         ],
-        selects=["preset:qwen2.5-3b", "custom"],
+        selects=["manual", "preset:qwen2.5-3b", "custom"],
         confirms=[False, True],
     )
     runner = FakeRunner()
@@ -325,7 +336,7 @@ def test_run_wizard_reprompts_invalid_paste_and_values() -> None:
 def test_run_wizard_reprompts_host_and_password_when_blank() -> None:
     prompter = FakePrompter(
         texts=["", "", "abc.trycloudflare.com", "", "pw"],
-        selects=["preset:qwen2.5-3b", "server"],
+        selects=["manual", "preset:qwen2.5-3b", "server"],
         confirms=[True],
     )
     runner = FakeRunner()
@@ -346,7 +357,13 @@ def test_run_wizard_reprompts_host_and_password_when_blank() -> None:
 def test_run_wizard_loops_when_confirmation_declined() -> None:
     prompter = FakePrompter(
         texts=[_json_connection()],
-        selects=["preset:qwen2.5-1.5b", "chat", "preset:smollm2-1.7b", "chat"],
+        selects=[
+            "manual",
+            "preset:qwen2.5-1.5b",
+            "chat",
+            "preset:smollm2-1.7b",
+            "chat",
+        ],
         confirms=[False, True],
     )
     runner = FakeRunner()
@@ -358,7 +375,7 @@ def test_run_wizard_loops_when_confirmation_declined() -> None:
     )
     assert runner.calls[0]["options"].preset == "smollm2-1.7b"
     assert load_connection()["preset"] == "smollm2-1.7b"
-    assert len(prompter.select_calls) == 4
+    assert len(prompter.select_calls) == 5
 
 
 def test_run_wizard_parses_pasted_up_command_overrides() -> None:
@@ -368,7 +385,7 @@ def test_run_wizard_parses_pasted_up_command_overrides() -> None:
     )
     prompter = FakePrompter(
         texts=[command],
-        selects=["preset:qwen2.5-3b", "server"],
+        selects=["manual", "preset:qwen2.5-3b", "server"],
         confirms=[True],
     )
     runner = FakeRunner()
@@ -476,3 +493,164 @@ def test_questionary_prompter_delegates_and_handles_cancel(
     monkeypatch.setattr(questionary, "confirm", lambda *a, **k: FakeQuestion(None))
     with pytest.raises(KeyboardInterrupt):
         prompter.confirm("Cancel")
+
+
+class FakeCloudClient:
+    instances: list["FakeCloudClient"] = []
+
+    def __init__(self, access_token: str, project_id: str) -> None:
+        self.access_token = access_token
+        self.project_id = project_id
+        self.specs = [
+            RuntimeSpec("VARIANT_CPU", "NONE", "SHAPE_STANDARD", True),
+            RuntimeSpec("VARIANT_GPU", "T4", "SHAPE_STANDARD", True),
+            RuntimeSpec("VARIANT_GPU", "L4", "SHAPE_STANDARD", True),
+        ]
+        FakeCloudClient.instances.append(self)
+
+    def list_runtime_specs(self) -> list[RuntimeSpec]:
+        return self.specs
+
+
+def _patch_cloud(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    FakeCloudClient.instances.clear()
+    captured: dict[str, Any] = {}
+    monkeypatch.setattr(wizard, "ColabCloudClient", FakeCloudClient)
+    monkeypatch.setattr(wizard, "ensure_google_auth", lambda **kwargs: "token-123")
+
+    def fake_ensure_cloud_connection(client: Any, *, spec: RuntimeSpec, emit: Any) -> CloudConnection:
+        captured["client"] = client
+        captured["spec"] = spec
+        runtime = RuntimeInfo("runtimes/colabridge-test", spec)
+        return CloudConnection(
+            connection=ParsedConnection(host="cloud.trycloudflare.com", password="cloud-pw"),
+            runtime=runtime,
+            spec=spec,
+        )
+
+    monkeypatch.setattr(wizard, "ensure_cloud_connection", fake_ensure_cloud_connection)
+    return captured
+
+
+def test_run_wizard_cloud_flow_selects_gpu_and_saves_cloud_profile(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    save_oauth_client_config(
+        {"client_id": "cid", "client_secret": "csecret", "project_id": "proj-1"}
+    )
+    captured = _patch_cloud(monkeypatch)
+    prompter = FakePrompter(
+        selects=[
+            "cloud",
+            "VARIANT_GPU|L4|SHAPE_STANDARD",
+            "preset:qwen2.5-1.5b",
+            "chat",
+        ],
+        confirms=[True],
+    )
+    runner = FakeRunner()
+    chats: list[dict[str, Any]] = []
+    lines: list[str] = []
+
+    wizard.run_wizard(
+        prompter=prompter,
+        emit=lines.append,
+        run_up_fn=runner,
+        chat_launcher=chats.append,
+    )
+
+    assert captured["client"].access_token == "token-123"
+    assert captured["client"].project_id == "proj-1"
+    assert captured["spec"].accelerator == "L4"
+    assert prompter.select_calls[1][0] == "Choose a Colab GPU:"
+    assert prompter.select_calls[1][2] == "VARIANT_GPU|T4|SHAPE_STANDARD"
+    options = runner.calls[0]["options"]
+    assert options.host == "cloud.trycloudflare.com"
+    assert options.password == "cloud-pw"
+    assert options.preset == "qwen2.5-1.5b"
+    assert len(chats) == 1
+    assert "cloud L4" in "\n".join(lines)
+    assert load_connection() == {
+        "host": "cloud.trycloudflare.com",
+        "password": "cloud-pw",
+        "mode": "cloud",
+        "gpu": "L4",
+        "runtime": "runtimes/colabridge-test",
+        "preset": "qwen2.5-1.5b",
+    }
+
+
+def test_run_wizard_gpu_flag_prompts_for_oauth_setup_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured = _patch_cloud(monkeypatch)
+    prompter = FakePrompter(
+        texts=["client-id", "client-secret", "project-9"],
+        selects=["preset:smollm2-1.7b", "chat"],
+        confirms=[True],
+    )
+    runner = FakeRunner()
+
+    wizard.run_wizard(
+        gpu="L4",
+        prompter=prompter,
+        emit=lambda line: None,
+        run_up_fn=runner,
+        chat_launcher=lambda session: None,
+    )
+
+    assert [call[0] for call in prompter.text_calls] == [
+        "Google OAuth client ID:",
+        "Google OAuth client secret:",
+        "Google Cloud project ID (with the Colab API enabled):",
+    ]
+    config = load_oauth_client_config()
+    assert config is not None
+    assert config.client_id == "client-id"
+    assert config.client_secret == "client-secret"
+    assert config.project_id == "project-9"
+    assert captured["client"].project_id == "project-9"
+    assert captured["spec"].accelerator == "L4"
+    assert runner.calls[0]["options"].host == "cloud.trycloudflare.com"
+    assert load_connection()["gpu"] == "L4"
+    # No connection-method prompt or GPU picker when --gpu forces the accelerator.
+    assert [call[0] for call in prompter.select_calls] == [
+        "Choose a model:",
+        "Choose a runtime:",
+    ]
+
+
+def test_run_wizard_oauth_client_uses_env_values(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("COLABRIDGE_GOOGLE_CLIENT_ID", "env-cid")
+    monkeypatch.setenv("COLABRIDGE_GOOGLE_CLIENT_SECRET", "env-secret")
+    monkeypatch.setenv("COLABRIDGE_GOOGLE_PROJECT_ID", "env-proj")
+    captured = _patch_cloud(monkeypatch)
+    prompter = FakePrompter(
+        selects=["preset:qwen2.5-3b", "server"],
+        confirms=[True],
+    )
+    wizard.run_wizard(
+        gpu="T4",
+        prompter=prompter,
+        emit=lambda line: None,
+        run_up_fn=FakeRunner(),
+        chat_launcher=lambda session: None,
+    )
+    assert prompter.text_calls == []
+    assert captured["client"].project_id == "env-proj"
+    assert captured["spec"].accelerator == "T4"
+
+
+def test_run_wizard_rejects_gpu_with_manual_credentials() -> None:
+    with pytest.raises(ColabridgeError, match="either --gpu or --host/--password"):
+        wizard.run_wizard(
+            host="abc.trycloudflare.com",
+            password="pw",
+            gpu="T4",
+            prompter=FakePrompter(),
+            emit=lambda line: None,
+            run_up_fn=FakeRunner(),
+            chat_launcher=lambda session: None,
+        )

@@ -11,6 +11,7 @@ from typing import Any
 
 CONFIG_START = "# >>> colabridge config"
 CONFIG_END = "# <<< colabridge config"
+CLOUD_CONNECTION_MARKER = "COLABRIDGE_CONNECTION_JSON="
 DEFAULT_SSH_PORT = 2222
 
 INTRO_MD = """# Colabridge: Colab GPU access from your local machine
@@ -18,6 +19,10 @@ INTRO_MD = """# Colabridge: Colab GPU access from your local machine
 This notebook turns a Colab GPU runtime into an SSH-accessible server and exposes it
 through a [cloudflared](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/)
 quick tunnel.
+
+> Tip: `colabridge` can also create or reuse a Colab GPU runtime automatically through
+> Google's official Colab API after a one-time `colabridge auth` setup. See the README's
+> "Automatic Colab access" section. This notebook remains the manual fallback.
 
 1. Choose your runtime (**Runtime -> Change runtime type -> GPU**).
 2. Optionally edit the config cell (`SSH_PASSWORD`, `SSH_PORT`).
@@ -306,6 +311,33 @@ print("Keeping the Colab runtime alive. Interrupt this cell to stop.")
 while True:
     time.sleep(60)
 '''
+
+
+def cloud_bootstrap_code(ssh_port: int | None = None) -> str:
+    """Return Python code that boots SSH + cloudflared on a runtime via the Colab API.
+
+    The code reuses the notebook helper definitions and prints the connection JSON after
+    a stable marker so the local CLI can parse it from MCP ``execute_code`` stdout.
+    """
+    port_value = DEFAULT_SSH_PORT if ssh_port is None else int(ssh_port)
+    lines = [
+        HELPERS_CODE.rstrip(),
+        "",
+        f"SSH_PORT = {port_value}",
+        "SSH_PASSWORD = secrets.token_urlsafe(16)",
+        "ensure_openssh()",
+        "start_sshd(SSH_PORT, SSH_PASSWORD)",
+        "host = start_tunnel(SSH_PORT)",
+        "connection = {",
+        '    "host": host,',
+        '    "user": "root",',
+        '    "password": SSH_PASSWORD,',
+        '    "ssh_port": int(SSH_PORT),',
+        "}",
+        f'print("{CLOUD_CONNECTION_MARKER}" + json.dumps(connection))',
+        "",
+    ]
+    return "\n".join(lines)
 
 
 def render_config_code(
