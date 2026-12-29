@@ -13,6 +13,7 @@ SESSION_FILENAME = "session.json"
 CONNECTION_FILENAME = "connection.json"
 OAUTH_CLIENT_FILENAME = "oauth_client.json"
 OAUTH_TOKEN_FILENAME = "oauth_token.json"
+TAILSCALE_FILENAME = "tailscale.json"
 
 
 def session_path() -> Path:
@@ -33,6 +34,11 @@ def oauth_client_path() -> Path:
 def oauth_token_path() -> Path:
     """Path of the saved Google OAuth token."""
     return get_config_dir() / OAUTH_TOKEN_FILENAME
+
+
+def tailscale_path() -> Path:
+    """Path of the saved Tailscale configuration (e.g. auth key)."""
+    return get_config_dir() / TAILSCALE_FILENAME
 
 
 def _write_private_json(path: Path, data: dict[str, Any]) -> Path:
@@ -110,6 +116,16 @@ def save_oauth_token(data: dict[str, Any]) -> Path:
 def load_oauth_token() -> dict[str, Any] | None:
     """Read the saved Google OAuth token, if any."""
     return _read_json(oauth_token_path())
+
+
+def save_tailscale_config(data: dict[str, Any]) -> Path:
+    """Persist Tailscale settings with owner-only permissions."""
+    return _write_private_json(tailscale_path(), data)
+
+
+def load_tailscale_config() -> dict[str, Any] | None:
+    """Read saved Tailscale settings, if any."""
+    return _read_json(tailscale_path())
 
 
 def clear_oauth_token() -> bool:

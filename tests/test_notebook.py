@@ -245,3 +245,14 @@ def test_cloud_bootstrap_code_picks_free_port_when_busy() -> None:
     assert "if _port_in_use(SSH_PORT):" in code
     assert "_sock.bind(('127.0.0.1', 0))" in code
     compile(code, "<cloud_bootstrap>", "exec")
+
+
+def test_tailscale_bootstrap_code_compiles_and_cleans_authkey() -> None:
+    from colabridge.notebook_template import tailscale_bootstrap_code
+
+    code = tailscale_bootstrap_code("tskey-auth-example", ssh_port=2223, hostname="colab-test")
+    compile(code, "<tailscale_bootstrap>", "exec")
+    assert "--tun=userspace-networking" in code
+    assert "key_file.unlink(missing_ok=True)" in code
+    assert '"transport": "tailscale"' in code
+    assert "colab-test" in code

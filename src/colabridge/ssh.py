@@ -48,13 +48,13 @@ class SSHBackend(Protocol):
 
 
 class ParamikoSSH:
-    """SSH backend using paramiko + ``cloudflared access ssh`` as ProxyCommand."""
+    """SSH backend using paramiko with optional ``cloudflared`` ProxyCommand."""
 
     def __init__(
         self,
         host: str,
         password: str,
-        cloudflared_path: str | Path,
+        cloudflared_path: str | Path | None = None,
         *,
         username: str = DEFAULT_SSH_USER,
         port: int = DEFAULT_SSH_PORT,
@@ -62,7 +62,7 @@ class ParamikoSSH:
     ) -> None:
         self.host = normalize_tunnel_host(host)
         self.password = password
-        self.cloudflared_path = Path(cloudflared_path)
+        self.cloudflared_path = Path(cloudflared_path) if cloudflared_path is not None else None
         self.username = username
         self.port = port
         self.connect_timeout = connect_timeout
@@ -79,24 +79,28 @@ class ParamikoSSH:
         if not self.password:
             raise ColabridgeError("An SSH password is required.")
 
-        proxy = ProxyCommand(
-            build_ssh_proxy_command(self.cloudflared_path, self.host)
+        proxy = (
+            ProxyCommand(build_ssh_proxy_command(self.cloudflared_path, self.host))
+            if self.cloudflared_path is not None
+            else None
         )
         client = paramiko.SSHClient()
         client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+        connect_kwargs: dict[str, Any] = {
+            "hostname": self.host,
+            "port": self.port,
+            "username": self.username,
+            "password": self.password,
+            "look_for_keys": False,
+            "allow_agent": False,
+            "timeout": self.connect_timeout,
+            "banner_timeout": self.connect_timeout,
+            "auth_timeout": self.connect_timeout,
+        }
+        if proxy is not None:
+            connect_kwargs["sock"] = proxy
         try:
-            client.connect(
-                hostname=self.host,
-                port=self.port,
-                username=self.username,
-                password=self.password,
-                sock=proxy,
-                look_for_keys=False,
-                allow_agent=False,
-                timeout=self.connect_timeout,
-                banner_timeout=self.connect_timeout,
-                auth_timeout=self.connect_timeout,
-            )
+            client.connect(**connect_kwargs)
         except paramiko.AuthenticationException as exc:
             _close_quietly(proxy)
             raise ColabridgeError(

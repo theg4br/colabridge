@@ -30,6 +30,8 @@ class ParsedConnection:
     stop_on_exit: bool = False
     restart: bool = False
     upgrade_vllm: bool = False
+    ssh_port: int | None = None
+    transport: str | None = None
 
 
 _VALUE_FLAGS = {
@@ -45,6 +47,8 @@ _VALUE_FLAGS = {
     "--dtype": "dtype",
     "--hf-token": "hf_token",
     "--served-model-name": "served_model_name",
+    "--ssh-port": "ssh_port",
+    "--transport": "transport",
 }
 _BOOL_FLAGS = {
     "--stop-on-exit": "stop_on_exit",
@@ -82,6 +86,12 @@ def _from_mapping(data: dict[str, object]) -> ParsedConnection:
         stop_on_exit=bool(data.get("stop_on_exit", False)),
         restart=bool(data.get("restart", False)),
         upgrade_vllm=bool(data.get("upgrade_vllm", False)),
+        ssh_port=_optional_int(data.get("ssh_port"), "ssh_port"),
+        transport=(
+            str(data["transport"]).strip().lower()
+            if isinstance(data.get("transport"), str) and str(data["transport"]).strip()
+            else None
+        ),
     )
 
 
@@ -188,6 +198,8 @@ def _parse_command(text: str) -> ParsedConnection:
         "stop_on_exit": values.get("stop_on_exit", False),
         "restart": values.get("restart", False),
         "upgrade_vllm": values.get("upgrade_vllm", False),
+        "ssh_port": values.get("ssh_port"),
+        "transport": values.get("transport"),
     }
     parsed = _from_mapping(data)
     if extra_args:

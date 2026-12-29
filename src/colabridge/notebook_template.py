@@ -347,6 +347,98 @@ def cloud_bootstrap_code(ssh_port: int | None = None) -> str:
     return "\n".join(lines)
 
 
+def tailscale_bootstrap_code(
+    authkey: str,
+    ssh_port: int | None = None,
+    hostname: str | None = None,
+) -> str:
+    """Return Python code that boots SSH + userspace Tailscale on a Colab runtime.
+
+    Writes the auth key to a temporary 0600 file passed via ``--authkey=file:...`` and
+    removes it immediately after ``tailscale up`` so the key is not left in process args
+    or on disk.
+    """
+    port_value = DEFAULT_SSH_PORT if ssh_port is None else int(ssh_port)
+    node_name = hostname or "colabridge"
+    lines = [
+        HELPERS_CODE.rstrip(),
+        "",
+        f"SSH_PORT = {port_value}",
+        f"TS_AUTHKEY = {authkey!r}",
+        f"TS_HOSTNAME = {node_name!r}",
+        "SSH_PASSWORD = secrets.token_urlsafe(16)",
+        "ensure_openssh()",
+        "stop_pid_file(WORK_DIR / 'sshd.pid')",
+        "if _port_in_use(SSH_PORT):",
+        "    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as _sock:",
+        "        _sock.bind(('127.0.0.1', 0))",
+        "        SSH_PORT = _sock.getsockname()[1]",
+        "start_sshd(SSH_PORT, SSH_PASSWORD)",
+        "if not shutil.which('tailscale') or not shutil.which('tailscaled'):",
+        "    print('Installing Tailscale...')",
+        "    subprocess.run(",
+        "        ['sh', '-c', 'curl -fsSL https://tailscale.com/install.sh | sh'],",
+        "        check=True,",
+        "    )",
+        "ts_dir = WORK_DIR / 'tailscale'",
+        "ts_dir.mkdir(parents=True, exist_ok=True)",
+        "ts_sock = WORK_DIR / 'tailscaled.sock'",
+        "ts_log = WORK_DIR / 'tailscaled.log'",
+        "stop_pid_file(WORK_DIR / 'tailscaled.pid')",
+        "with open(ts_log, 'wb') as _log:",
+        "    _proc = subprocess.Popen(",
+        "        [",
+        "            'tailscaled',",
+        "            '--tun=userspace-networking',",
+        "            f'--statedir={ts_dir}',",
+        "            f'--socket={ts_sock}',",
+        "        ],",
+        "        stdout=_log,",
+        "        stderr=subprocess.STDOUT,",
+        "        stdin=subprocess.DEVNULL,",
+        "        start_new_session=True,",
+        "    )",
+        "(WORK_DIR / 'tailscaled.pid').write_text(str(_proc.pid))",
+        "for _ in range(40):",
+        "    if ts_sock.exists():",
+        "        break",
+        "    time.sleep(0.25)",
+        "if not ts_sock.exists():",
+        "    raise RuntimeError('tailscaled socket did not appear in time.')",
+        "key_file = WORK_DIR / '.ts_authkey'",
+        "try:",
+        "    _fd = os.open(key_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)",
+        "    with os.fdopen(_fd, 'w', encoding='utf-8') as _kf:",
+        "        _kf.write(TS_AUTHKEY)",
+        "    subprocess.run(",
+        "        [",
+        "            'tailscale',",
+        "            f'--socket={ts_sock}',",
+        "            'up',",
+        "            f'--authkey=file:{key_file}',",
+        "            f'--hostname={TS_HOSTNAME}',",
+        "            '--accept-routes=false',",
+        "        ],",
+        "        check=True,",
+        "    )",
+        "finally:",
+        "    key_file.unlink(missing_ok=True)",
+        "ts_ip = subprocess.check_output(",
+        "    ['tailscale', f'--socket={ts_sock}', 'ip', '-4'], text=True",
+        ").strip().splitlines()[0].strip()",
+        "connection = {",
+        '    "host": ts_ip,',
+        '    "user": "root",',
+        '    "password": SSH_PASSWORD,',
+        '    "ssh_port": int(SSH_PORT),',
+        '    "transport": "tailscale",',
+        "}",
+        f'print("{CLOUD_CONNECTION_MARKER}" + json.dumps(connection))',
+        "",
+    ]
+    return "\n".join(lines)
+
+
 def render_config_code(
     password: str | None = None, ssh_port: int | None = None
 ) -> str:

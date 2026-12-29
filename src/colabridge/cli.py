@@ -59,8 +59,10 @@ from .state import (
     clear_session,
     load_connection,
     load_session,
+    load_tailscale_config,
     oauth_token_path,
     save_connection,
+    save_tailscale_config,
 )
 from .wizard import QuestionaryPrompter, ensure_oauth_client, run_wizard
 
@@ -188,10 +190,23 @@ def _start_chat(
 
 
 def _connect_backend(
-    host: str, password: str, cloudflared: Optional[str] = None
+    host: str,
+    password: str,
+    cloudflared: Optional[str] = None,
+    *,
+    ssh_port: Optional[int] = None,
+    transport: Optional[str] = None,
 ) -> SSHBackend:
-    binary = ensure_cloudflared(cloudflared)
-    ssh = ParamikoSSH(host, password, binary)
+    session = load_session() or {}
+    saved = load_connection() or {}
+    mode = (transport or session.get("transport") or saved.get("transport") or "cloudflared")
+    mode = str(mode).strip().lower()
+    port = int(ssh_port or session.get("ssh_port") or saved.get("ssh_port") or DEFAULT_SSH_PORT)
+    if mode == "tailscale":
+        ssh = ParamikoSSH(host, password, None, port=port)
+    else:
+        binary = ensure_cloudflared(cloudflared)
+        ssh = ParamikoSSH(host, password, binary)
     ssh.connect()
     return ssh
 
@@ -208,11 +223,34 @@ def _cloud_client_from_saved_auth(emit: Callable[[str], None] = typer.echo) -> C
     return ColabCloudClient(access_token, config.project_id)
 
 
+def _resolve_tailscale_authkey(explicit: Optional[str]) -> Optional[str]:
+    if explicit and explicit.strip():
+        key = explicit.strip()
+        save_tailscale_config({"authkey": key})
+        return key
+    env_key = os.environ.get("COLABRIDGE_TAILSCALE_AUTHKEY")
+    if env_key and env_key.strip():
+        return env_key.strip()
+    saved = load_tailscale_config() or {}
+    value = saved.get("authkey")
+    return value.strip() if isinstance(value, str) and value.strip() else None
+
+
 def _provision_cloud_for_up(
-    gpu: str, *, emit: Callable[[str], None] = typer.echo
+    gpu: str,
+    *,
+    transport: str = "cloudflared",
+    tailscale_authkey: Optional[str] = None,
+    emit: Callable[[str], None] = typer.echo,
 ) -> CloudConnection:
     client = _cloud_client_from_saved_auth(emit)
-    return ensure_cloud_connection(client, accelerator=gpu, emit=emit)
+    return ensure_cloud_connection(
+        client,
+        accelerator=gpu,
+        transport=transport,
+        tailscale_authkey=tailscale_authkey,
+        emit=emit,
+    )
 
 
 def _gpu_option() -> Any:
@@ -320,14 +358,40 @@ def up(
         None, "--system", help="System prompt used with --chat."
     ),
     cloudflared: Optional[str] = _cloudflared_option(),
+    transport: str = typer.Option(
+        "cloudflared",
+        "--transport",
+        envvar="COLABRIDGE_TRANSPORT",
+        help="SSH transport for Colab: 'cloudflared' (default) or 'tailscale'.",
+    ),
+    tailscale_authkey: Optional[str] = typer.Option(
+        None,
+        "--tailscale-authkey",
+        envvar="COLABRIDGE_TAILSCALE_AUTHKEY",
+        help="Tailscale auth key for --transport tailscale (saved with mode 0600).",
+    ),
 ) -> None:
     """Connect to Colab, install vLLM if needed, start a model, and forward the API."""
+    mode = transport.strip().lower()
+    if mode not in ("cloudflared", "tailscale"):
+        raise ColabridgeError(
+            f"Unsupported transport {transport!r}. Choose 'cloudflared' or 'tailscale'."
+        )
     if gpu and (host or password):
         raise ColabridgeError("Use either --gpu or --host/--password, not both.")
+    resolved_ssh_port = DEFAULT_SSH_PORT
     if gpu:
-        cloud_result = _provision_cloud_for_up(gpu, emit=typer.echo)
+        if mode == "tailscale":
+            ts_key = _resolve_tailscale_authkey(tailscale_authkey)
+            cloud_result = _provision_cloud_for_up(
+                gpu, transport=mode, tailscale_authkey=ts_key, emit=typer.echo
+            )
+        else:
+            cloud_result = _provision_cloud_for_up(gpu, emit=typer.echo)
         resolved_host = cloud_result.connection.host
         resolved_password = cloud_result.connection.password
+        resolved_ssh_port = cloud_result.connection.ssh_port or DEFAULT_SSH_PORT
+        mode = cloud_result.connection.transport or mode
         profile = load_connection() or {}
         profile.update(
             {
@@ -336,6 +400,8 @@ def up(
                 "mode": "cloud",
                 "gpu": cloud_result.spec.accelerator,
                 "runtime": cloud_result.runtime.name,
+                "transport": mode,
+                "ssh_port": resolved_ssh_port,
             }
         )
         if preset:
@@ -366,6 +432,8 @@ def up(
         stop_on_exit=stop_on_exit,
         served_model_name=served_model_name,
         cloudflared=cloudflared,
+        ssh_port=resolved_ssh_port,
+        transport=mode,
     )
     on_ready: Optional[Callable[[dict[str, Any]], None]] = None
     if chat:

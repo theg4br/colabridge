@@ -16,6 +16,7 @@ from .config import (
     DEFAULT_MAX_MODEL_LEN,
     DEFAULT_REMOTE_DIR,
     DEFAULT_REMOTE_PORT,
+    DEFAULT_SSH_PORT,
     DEFAULT_STARTUP_TIMEOUT,
     generate_api_key,
     resolve_model,
@@ -65,6 +66,8 @@ class UpOptions:
     remote_dir: str = DEFAULT_REMOTE_DIR
     served_model_name: str | None = None
     cloudflared: str | None = None
+    ssh_port: int = DEFAULT_SSH_PORT
+    transport: str = "cloudflared"
 
 
 @dataclass(frozen=True)
@@ -248,7 +251,7 @@ def run_up(
     emit: Emit = print,
     on_ready: Callable[[dict[str, Any]], None] | None = None,
     cloudflared_resolver: Callable[[str | None], Path] = ensure_cloudflared,
-    ssh_factory: Callable[[str, str, Path], SSHBackend] = ParamikoSSH,
+    ssh_factory: Callable[..., SSHBackend] = ParamikoSSH,
     poll_interval: float = 2.0,
     wait_forever: Callable[[], None] = _wait_forever,
 ) -> None:
@@ -258,8 +261,13 @@ def run_up(
     if max_model_len is None:
         max_model_len = preset.max_model_len if preset else DEFAULT_MAX_MODEL_LEN
 
-    cloudflared_path = cloudflared_resolver(options.cloudflared)
-    ssh = ssh_factory(options.host, options.password, cloudflared_path)
+    if options.transport == "tailscale":
+        ssh = ssh_factory(
+            options.host, options.password, None, port=options.ssh_port
+        )
+    else:
+        cloudflared_path = cloudflared_resolver(options.cloudflared)
+        ssh = ssh_factory(options.host, options.password, cloudflared_path)
     forwarder: PortForwarder | None = None
     base_url: str | None = None
     try:
@@ -345,6 +353,8 @@ def run_up(
             "local_port": local_port,
             "remote_port": options.remote_port,
             "gpu": gpu or None,
+            "transport": options.transport,
+            "ssh_port": options.ssh_port,
         }
         save_session(session)
 
