@@ -109,6 +109,44 @@ def test_download_cloudflared_empty_body(tmp_path: Path) -> None:
     assert not dest.exists()
 
 
+def test_download_cloudflared_prefers_curl(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    calls: list[list[str]] = []
+
+    def fake_run(cmd: list[str], **kwargs: object) -> object:
+        calls.append(cmd)
+        out_index = cmd.index("-o") + 1
+        Path(cmd[out_index]).write_bytes(b"curl-binary")
+        return type("Res", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/curl" if name == "curl" else None)
+    monkeypatch.setattr(cloudflared.subprocess, "run", fake_run)
+
+    dest = tmp_path / "cloudflared"
+    result = download_cloudflared(dest)
+    assert result == dest
+    assert dest.read_bytes() == b"curl-binary"
+    assert os.access(dest, os.X_OK)
+    assert calls and "--retry" in calls[0]
+
+
+def test_download_cloudflared_retries_on_httpx_timeout(tmp_path: Path) -> None:
+    attempts = {"count": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        attempts["count"] += 1
+        if attempts["count"] == 1:
+            raise httpx.ReadTimeout("slow read")
+        return httpx.Response(200, content=b"retried-binary")
+
+    dest = tmp_path / "cloudflared"
+    result = download_cloudflared(dest, transport=httpx.MockTransport(handler))
+    assert result == dest
+    assert dest.read_bytes() == b"retried-binary"
+    assert attempts["count"] == 2
+
+
 def test_ensure_cloudflared_uses_explicit(tmp_path: Path) -> None:
     binary = tmp_path / "cloudflared"
     binary.write_bytes(b"#!/bin/sh\n")
