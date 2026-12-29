@@ -18,10 +18,11 @@ so users can verify the Colab model end to end without installing extra tools.
 - `run_repl(...)`:
   - Optional system prompt (`--system`).
   - Prompts `you> `, streams the assistant reply, and keeps conversation history.
-  - Commands: `/reset` (clear history), `/exit` or `/quit` (leave).
+  - Commands: `/reset` (clear history), `/exit` or `/quit` (leave), `/help`.
   - Failed requests drop the pending user message from history and keep the session.
 - `colabridge chat --prompt "..."` sends a single prompt (with optional `--system`), prints
   the streamed response, and exits.
+- `colabridge up --chat [--system "..."]` opens the same REPL once the model is ready.
 - `colabridge env` prints the exported variables needed by other tools:
   `OPENAI_BASE_URL`, `OPENAI_API_KEY`, `COLABRIDGE_MODEL`.
 

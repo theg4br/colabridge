@@ -63,6 +63,7 @@ mode 0600:
   "api_key": "sk-colabridge-...",
   "base_url": "http://127.0.0.1:8000/v1",
   "model": "Qwen/Qwen2.5-3B-Instruct",
+  "served_model_name": "Qwen/Qwen2.5-3B-Instruct",
   "local_port": 8000,
   "remote_port": 8000
 }

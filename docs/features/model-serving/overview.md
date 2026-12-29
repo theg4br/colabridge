@@ -13,7 +13,7 @@ Everything lives in `/content/colabridge`:
 | --- | --- |
 | `vllm.pid` | PID of the running `vllm serve` process |
 | `vllm.log` | Combined stdout/stderr of the server (truncated on each start) |
-| `server.json` | Metadata of the running server: `model`, `api_key`, `port`, `max_model_len` |
+| `server.json` | Metadata of the running server: `model`, `api_key`, `port`, `max_model_len`, `served_model_name` |
 
 ## Installation
 
@@ -73,3 +73,5 @@ Shell script executed over SSH:
 - Default `--gpu-memory-utilization`: 0.9; `--dtype` and repeatable `--vllm-arg` pass
   through additional vLLM engine flags (e.g. `--enforce-eager`).
 - `--hf-token` (or `HF_TOKEN`) is exported for gated models.
+- `--served-model-name NAME` overrides the model name reported by vLLM and stored in
+  `server.json`, session state, and `colabridge env` (`COLABRIDGE_MODEL`).
