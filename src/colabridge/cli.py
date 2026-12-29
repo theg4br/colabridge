@@ -1,0 +1,356 @@
+"""Command-line interface for colabridge."""
+
+from __future__ import annotations
+
+import functools
+from pathlib import Path
+from typing import Any, Callable, List, Optional
+
+import typer
+
+from . import __version__
+from .cloudflared import ensure_cloudflared, normalize_tunnel_host
+from .config import (
+    DEFAULT_GPU_MEMORY_UTILIZATION,
+    DEFAULT_LOCAL_PORT,
+    DEFAULT_PRESET,
+    DEFAULT_REMOTE_DIR,
+    DEFAULT_REMOTE_PORT,
+    DEFAULT_SSH_PORT,
+    DEFAULT_STARTUP_TIMEOUT,
+    PRESETS,
+)
+from .errors import ColabridgeError
+from .notebook import write_notebook
+from .remote import logs_command
+from .serve import (
+    UpOptions,
+    get_status,
+    install_only,
+    run_up,
+    stop_remote_server,
+)
+from .ssh import ParamikoSSH, SSHBackend
+from .state import clear_session, load_session
+
+app = typer.Typer(
+    add_completion=False,
+    no_args_is_help=True,
+    help="Run models on Google Colab GPUs and reach them locally over an SSH tunnel.",
+)
+
+
+def handle_errors(func: Callable[..., Any]) -> Callable[..., Any]:
+    """Convert domain errors and Ctrl+C into clean CLI exits."""
+
+    @functools.wraps(func)
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return func(*args, **kwargs)
+        except ColabridgeError as exc:
+            typer.echo(f"Error: {exc}", err=True)
+            raise typer.Exit(code=1) from exc
+        except KeyboardInterrupt as exc:
+            typer.echo("\nInterrupted.", err=True)
+            raise typer.Exit(code=130) from exc
+
+    return wrapper
+
+
+def _version_callback(value: bool) -> None:
+    if value:
+        typer.echo(f"colabridge {__version__}")
+        raise typer.Exit()
+
+
+@app.callback()
+def _main_callback(
+    version: bool = typer.Option(
+        False,
+        "--version",
+        callback=_version_callback,
+        is_eager=True,
+        help="Show the version and exit.",
+    ),
+) -> None:
+    """colabridge: Colab GPU models behind a local OpenAI-compatible endpoint."""
+
+
+def resolve_credentials(
+    host: Optional[str], password: Optional[str]
+) -> tuple[str, str]:
+    """Resolve SSH credentials from flags/env with session-state fallback."""
+    session = load_session() or {}
+    resolved_host = host or session.get("host")
+    if not resolved_host:
+        raise ColabridgeError(
+            "Missing --host (or COLABRIDGE_HOST, or an active session from "
+            "'colabridge up')."
+        )
+    normalized_host = normalize_tunnel_host(str(resolved_host))
+    resolved_password = password
+    if not resolved_password:
+        if session.get("host") == normalized_host:
+            resolved_password = session.get("password")
+    if not resolved_password:
+        raise ColabridgeError(
+            "Missing --password (or COLABRIDGE_PASSWORD, or an active session from "
+            "'colabridge up')."
+        )
+    return normalized_host, str(resolved_password)
+
+
+def _connect_backend(
+    host: str, password: str, cloudflared: Optional[str] = None
+) -> SSHBackend:
+    binary = ensure_cloudflared(cloudflared)
+    ssh = ParamikoSSH(host, password, binary)
+    ssh.connect()
+    return ssh
+
+
+def _host_option() -> Any:
+    return typer.Option(
+        None,
+        "--host",
+        envvar="COLABRIDGE_HOST",
+        help="cloudflared tunnel hostname printed by the Colab notebook.",
+    )
+
+
+def _password_option() -> Any:
+    return typer.Option(
+        None,
+        "--password",
+        envvar="COLABRIDGE_PASSWORD",
+        help="SSH password printed by the Colab notebook.",
+    )
+
+
+def _cloudflared_option() -> Any:
+    return typer.Option(
+        None,
+        "--cloudflared",
+        help="Path to the cloudflared binary (default: find on PATH or auto-download).",
+    )
+
+
+@app.command()
+@handle_errors
+def up(
+    host: Optional[str] = _host_option(),
+    password: Optional[str] = _password_option(),
+    model: Optional[str] = typer.Option(
+        None, "--model", help="HuggingFace model ID, e.g. Qwen/Qwen2.5-3B-Instruct."
+    ),
+    preset: Optional[str] = typer.Option(
+        None, "--preset", help="Curated model preset (see 'colabridge presets')."
+    ),
+    api_key: Optional[str] = typer.Option(
+        None,
+        "--api-key",
+        envvar="COLABRIDGE_API_KEY",
+        help="API key for the vLLM endpoint (default: generated, or reused).",
+    ),
+    local_port: int = typer.Option(
+        DEFAULT_LOCAL_PORT, "--local-port", help="Local port for the forwarded endpoint."
+    ),
+    remote_port: int = typer.Option(
+        DEFAULT_REMOTE_PORT, "--remote-port", help="Port vLLM listens on inside Colab."
+    ),
+    max_model_len: Optional[int] = typer.Option(
+        None, "--max-model-len", help="Override the served context length."
+    ),
+    gpu_memory_utilization: float = typer.Option(
+        DEFAULT_GPU_MEMORY_UTILIZATION,
+        "--gpu-memory-utilization",
+        help="vLLM GPU memory utilization fraction.",
+    ),
+    dtype: Optional[str] = typer.Option(
+        None, "--dtype", help="vLLM dtype (e.g. float16, bfloat16, auto)."
+    ),
+    vllm_arg: Optional[List[str]] = typer.Option(
+        None,
+        "--vllm-arg",
+        help="Extra argument passed to 'vllm serve' (repeatable).",
+    ),
+    hf_token: Optional[str] = typer.Option(
+        None, "--hf-token", envvar="HF_TOKEN", help="HuggingFace token for gated models."
+    ),
+    startup_timeout: float = typer.Option(
+        DEFAULT_STARTUP_TIMEOUT,
+        "--startup-timeout",
+        help="Seconds to wait for vLLM to become ready.",
+    ),
+    restart: bool = typer.Option(
+        False, "--restart", help="Restart the remote vLLM server even if it is reusable."
+    ),
+    upgrade_vllm: bool = typer.Option(
+        False, "--upgrade-vllm", help="Upgrade vLLM before starting the server."
+    ),
+    stop_on_exit: bool = typer.Option(
+        False, "--stop-on-exit", help="Stop the remote vLLM server when this command exits."
+    ),
+    served_model_name: Optional[str] = typer.Option(
+        None, "--served-model-name", help="Optional vLLM served model name."
+    ),
+    cloudflared: Optional[str] = _cloudflared_option(),
+) -> None:
+    """Connect to Colab, install vLLM if needed, start a model, and forward the API."""
+    resolved_host, resolved_password = resolve_credentials(host, password)
+    options = UpOptions(
+        host=resolved_host,
+        password=resolved_password,
+        model=model,
+        preset=preset,
+        api_key=api_key,
+        local_port=local_port,
+        remote_port=remote_port,
+        max_model_len=max_model_len,
+        gpu_memory_utilization=gpu_memory_utilization,
+        dtype=dtype,
+        extra_args=tuple(vllm_arg or ()),
+        hf_token=hf_token,
+        startup_timeout=startup_timeout,
+        restart=restart,
+        upgrade_vllm=upgrade_vllm,
+        stop_on_exit=stop_on_exit,
+        served_model_name=served_model_name,
+        cloudflared=cloudflared,
+    )
+    run_up(options, emit=typer.echo)
+
+
+@app.command()
+@handle_errors
+def notebook(
+    output: Path = typer.Option(
+        Path("colabridge.ipynb"), "--output", "-o", help="Where to write the notebook."
+    ),
+    password: Optional[str] = typer.Option(
+        None,
+        "--password",
+        help="Embed an SSH password in the notebook config (default: generate at runtime).",
+    ),
+    ssh_port: int = typer.Option(
+        DEFAULT_SSH_PORT, "--ssh-port", help="SSH port sshd listens on inside Colab."
+    ),
+) -> None:
+    """Generate a Colab notebook that boots SSH access through cloudflared."""
+    target = write_notebook(output, password=password, ssh_port=ssh_port)
+    typer.echo(f"Wrote {target}")
+    if password is None:
+        typer.echo(
+            "The notebook will generate a random SSH password when the bootstrap cell runs."
+        )
+    else:
+        typer.echo("The SSH password is embedded in the notebook's config cell.")
+    typer.echo(
+        "Open it in Google Colab with a GPU runtime, run the cells, and copy the "
+        "'colabridge up ...' command printed at the end."
+    )
+
+
+@app.command()
+@handle_errors
+def install(
+    host: Optional[str] = _host_option(),
+    password: Optional[str] = _password_option(),
+    upgrade: bool = typer.Option(
+        False, "--upgrade", help="Upgrade vLLM even if it is already installed."
+    ),
+    cloudflared: Optional[str] = _cloudflared_option(),
+) -> None:
+    """Install or upgrade vLLM on the Colab VM over SSH."""
+    resolved_host, resolved_password = resolve_credentials(host, password)
+    install_only(
+        resolved_host,
+        resolved_password,
+        cloudflared=cloudflared,
+        upgrade=upgrade,
+        emit=typer.echo,
+    )
+
+
+@app.command()
+@handle_errors
+def status(
+    host: Optional[str] = _host_option(),
+    password: Optional[str] = _password_option(),
+    cloudflared: Optional[str] = _cloudflared_option(),
+) -> None:
+    """Show the remote vLLM server status, model and GPU."""
+    resolved_host, resolved_password = resolve_credentials(host, password)
+    ssh = _connect_backend(resolved_host, resolved_password, cloudflared)
+    try:
+        info = get_status(ssh, DEFAULT_REMOTE_DIR)
+    finally:
+        ssh.close()
+    typer.echo(f"GPU: {info.gpu or 'unknown'}")
+    if info.running:
+        typer.echo(f"Server: running (pid {info.pid})")
+    else:
+        typer.echo("Server: stopped")
+    if info.info is not None:
+        typer.echo(f"Model: {info.info.model}")
+        if info.info.served_name != info.info.model:
+            typer.echo(f"Served name: {info.info.served_name}")
+        typer.echo(f"Remote port: {info.info.port}")
+    else:
+        typer.echo("Model: (none)")
+
+
+@app.command()
+@handle_errors
+def stop(
+    host: Optional[str] = _host_option(),
+    password: Optional[str] = _password_option(),
+    cloudflared: Optional[str] = _cloudflared_option(),
+) -> None:
+    """Stop the remote vLLM server and clear the local session state."""
+    resolved_host, resolved_password = resolve_credentials(host, password)
+    ssh = _connect_backend(resolved_host, resolved_password, cloudflared)
+    try:
+        stop_remote_server(ssh, DEFAULT_REMOTE_DIR)
+    finally:
+        ssh.close()
+    session = load_session() or {}
+    if session.get("host") == resolved_host:
+        clear_session()
+    typer.echo("Stopped vLLM server on Colab.")
+
+
+@app.command()
+@handle_errors
+def logs(
+    lines: int = typer.Option(100, "--lines", "-n", help="Number of log lines to show."),
+    host: Optional[str] = _host_option(),
+    password: Optional[str] = _password_option(),
+    cloudflared: Optional[str] = _cloudflared_option(),
+) -> None:
+    """Show the tail of the remote vLLM log."""
+    resolved_host, resolved_password = resolve_credentials(host, password)
+    ssh = _connect_backend(resolved_host, resolved_password, cloudflared)
+    try:
+        result = ssh.run(logs_command(lines, DEFAULT_REMOTE_DIR))
+    finally:
+        ssh.close()
+    output = result.stdout.rstrip("\n")
+    typer.echo(output if output else "(no log output)")
+
+
+@app.command()
+@handle_errors
+def presets() -> None:
+    """List curated model presets."""
+    typer.echo(f"{'PRESET':<18} {'MODEL':<44} {'MAX LEN':<8} {'GPU':<16} NOTES")
+    for name, preset_info in PRESETS.items():
+        marker = " *" if name == DEFAULT_PRESET else ""
+        typer.echo(
+            f"{name:<18} {preset_info.model:<44} {preset_info.max_model_len:<8} "
+            f"{preset_info.gpu:<16} {preset_info.notes}{marker}"
+        )
+
+
+def main() -> None:
+    app()
