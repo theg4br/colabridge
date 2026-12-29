@@ -8,13 +8,13 @@ OpenAI-compatible endpoint tunneled over SSH.
   quick tunnel.
 - **Local side**: the `colabridge` CLI connects over SSH, installs
   [vLLM](https://docs.vllm.ai/), starts/stops models, forwards the API port to
-  `127.0.0.1`, and gives you a terminal chat REPL.
+  `127.0.0.1`, and opens an OpenCode-style terminal chat.
 
-```
+```text
 Local machine                                  Google Colab VM
 ┌──────────────────────────────┐               ┌───────────────────────────────────┐
 │ colabridge CLI               │   SSH over    │ sshd (127.0.0.1:2222)             │
-│  up / chat / env / status    │──cloudflared─▶│ cloudflared quick tunnel          │
+│  start / up / chat / status  │──cloudflared─▶│ cloudflared quick tunnel          │
 │  local forward :8000 ────────┼──direct─────▶│ vLLM OpenAI API (127.0.0.1:8000)  │
 └──────────────────────────────┘  tcpip        └───────────────────────────────────┘
 ```
@@ -55,32 +55,43 @@ in order:
    `SSH_PORT` (default `2222`).
 2. **Helper definitions** — functions only, no side effects.
 3. **Start SSH + tunnel** — installs `openssh-server`/`cloudflared` if needed, starts
-   `sshd` on localhost, opens the quick tunnel, and prints a connection JSON plus a
-   ready-to-run `colabridge up ...` command.
+   `sshd` on localhost, opens the quick tunnel, and prints a single-line connection JSON
+   plus a ready-to-run `colabridge up ... --chat` command.
 
 Keep the Colab tab open while you use the GPU. The optional keep-alive cell at the bottom
 helps prevent idle disconnects.
 
-### 2. Start a model from your local machine
-
-Copy the printed command (it includes the ephemeral tunnel host and SSH password):
+### 2. One command on your local machine
 
 ```bash
-colabridge up --host <random>.trycloudflare.com --password '<password>' --preset qwen2.5-3b
+colabridge
 ```
 
-`up` stays in the foreground while the endpoint is active. It:
+Paste the Connection JSON printed by the notebook when asked (or run `colabridge start`).
+The wizard then:
 
-1. connects over SSH through `cloudflared access ssh`,
-2. prints GPU info and installs/upgrades vLLM if needed (several minutes on first run),
-3. starts (or reuses) `vllm serve` bound to `127.0.0.1:8000` on Colab,
-4. forwards `127.0.0.1:8000` locally over the SSH connection,
-5. waits for `/health` (printing the latest vLLM log line while the model loads),
-6. writes session state and prints the endpoint, API key, and exports.
+1. asks for the Colab connection (paste JSON/command, reuse the saved connection, or enter
+   host/password),
+2. lets you choose a curated preset or any custom HuggingFace model,
+3. lets you choose **Quick start** (chat in the terminal), **Customize runtime** (context,
+   GPU memory, dtype, extra flags), or **Serve API only**,
+4. connects over SSH, prints GPU info, installs/upgrades vLLM if needed (several minutes
+   on first run), starts/reuses the model, forwards the API locally, and waits for
+   `/health`,
+5. opens the OpenCode-style chat terminal (or holds the tunnel for API-only mode).
+
+Your last host/password/model choice is saved to `connection.json` (mode `0600`) so the
+next run only asks for confirmation.
 
 ### 3. Use the endpoint
 
-While `up` is running, from another terminal:
+In the chat terminal:
+
+- Type a message and press Enter to stream a reply.
+- Use `/help`, `/reset` (or `/clear`), `/status`, and `/exit` (or `/quit`).
+- `Esc+Enter` or `Ctrl+J` inserts a newline; `Ctrl+D` exits.
+
+While `colabridge` or `up` is running, from another terminal:
 
 ```bash
 colabridge chat
@@ -96,7 +107,7 @@ curl "$OPENAI_BASE_URL/chat/completions" \
   -d "{\"model\": \"$COLABRIDGE_MODEL\", \"messages\": [{\"role\": \"user\", \"content\": \"hi\"}]}"
 ```
 
-Or start `up` with the REPL directly:
+For scripted or non-interactive use, drive `up` directly (it remains fully flag-driven):
 
 ```bash
 colabridge up --host <host> --password '<password>' --preset qwen2.5-3b --chat
@@ -110,21 +121,23 @@ client honors proxy environment variables, add `127.0.0.1` to `NO_PROXY`.
 
 | Command | Description |
 | --- | --- |
+| `colabridge` (no args) | One-command interactive wizard: connect, choose model/runtime, chat in the terminal |
+| `colabridge start [--host H] [--password P] [--preset NAME \| --model ID] [--cloudflared PATH]` | Explicit alias for the wizard; flags skip the corresponding prompt |
 | `colabridge notebook [-o PATH] [--password PW] [--ssh-port N]` | Generate a configured Colab notebook |
 | `colabridge up --host H --password P [options]` | Connect, install vLLM if needed, start/reuse a model, forward `/v1`, wait for health, hold the tunnel |
 | `colabridge install [--upgrade]` | Install or upgrade vLLM on Colab over SSH |
 | `colabridge status` | Show remote GPU, server state, model and port |
 | `colabridge stop` | Stop the remote vLLM server and clear local session state |
 | `colabridge logs [-n N]` | Show the tail of the remote vLLM log (`/content/colabridge/vllm.log`) |
-| `colabridge chat [--prompt TEXT] [--system TEXT]` | Streaming chat REPL or one-shot prompt against the forwarded endpoint |
+| `colabridge chat [--prompt TEXT] [--system TEXT]` | Terminal chat UI (or one-shot prompt) against the forwarded endpoint |
 | `colabridge env` | Print `export` lines for `OPENAI_BASE_URL`, `OPENAI_API_KEY`, `COLABRIDGE_MODEL` |
 | `colabridge presets` | List curated model presets |
 | `colabridge --version` | Print the version |
 
 SSH commands (`up`, `install`, `status`, `stop`, `logs`) accept:
 
-- `--host` / `COLABRIDGE_HOST` (or session fallback)
-- `--password` / `COLABRIDGE_PASSWORD` (or session fallback)
+- `--host` / `COLABRIDGE_HOST` (or active-session/saved-connection fallback)
+- `--password` / `COLABRIDGE_PASSWORD` (or active-session/saved-connection fallback)
 - `--cloudflared PATH`
 
 ### `up` options
@@ -146,7 +159,7 @@ SSH commands (`up`, `install`, `status`, `stop`, `logs`) accept:
 | `--upgrade-vllm` | off | Upgrade vLLM before starting |
 | `--stop-on-exit` | off | Stop the remote vLLM server when `up` exits |
 | `--served-model-name NAME` | model ID | Optional served model name |
-| `--chat` / `--system TEXT` | off | Open the chat REPL after startup |
+| `--chat` / `--system TEXT` | off | Open the terminal chat UI after startup |
 
 ### Presets
 
@@ -186,7 +199,7 @@ colabridge install --upgrade
 - On exit, `up` closes the local forward and clears the session file. The remote vLLM
   process keeps running unless you pass `--stop-on-exit` or run `colabridge stop`.
 - Re-running the notebook bootstrap cell generates a new tunnel hostname and password;
-  update your local command accordingly.
+  the next `colabridge` wizard run prompts to paste the new Connection JSON.
 
 ## How it works
 
@@ -204,6 +217,8 @@ colabridge install --upgrade
   connection to `127.0.0.1:<remote-port>`.
 - **Session state**: `~/.config/colabridge/session.json` (mode 0600) holds the endpoint,
   API key, model, and ephemeral host/password for `chat`/`env`/`status`/`stop`/`logs`.
+- **Saved connection**: `~/.config/colabridge/connection.json` (mode 0600) remembers the
+  last host/password and preset/model so the wizard can offer to reconnect.
 
 More detail: [`docs/phases/mvp/overview.md`](docs/phases/mvp/overview.md) and
 [`docs/features/`](docs/features/).
@@ -216,7 +231,8 @@ More detail: [`docs/phases/mvp/overview.md`](docs/phases/mvp/overview.md) and
 - vLLM requires the generated API key, and listens only on Colab's loopback interface.
   The local forward binds `127.0.0.1` only.
 - The session file contains the ephemeral Colab password and API key; it is written with
-  mode `0600` and removed when `up` exits.
+  mode `0600` and removed when `up` exits. The saved `connection.json` (also `0600`) keeps
+  the last host/password until overwritten; delete it to forget the saved connection.
 - Never commit secrets, tokens, or `.env` files. `AGENTS.md` and `.env*` are gitignored.
 
 ## Troubleshooting
@@ -226,6 +242,8 @@ More detail: [`docs/phases/mvp/overview.md`](docs/phases/mvp/overview.md) and
 - **`Could not connect to Colab through ...`** — the notebook runtime disconnected or
   cloudflared exited. Keep the Colab tab open (optionally run the keep-alive cell) and
   re-run the bootstrap cell; check `/content/colabridge/cloudflared.log` on Colab.
+- **`Interactive setup needs a terminal`** — bare `colabridge`/`start` needs an interactive
+  TTY. Use `colabridge up` with explicit flags in scripts/CI.
 - **`vLLM did not become ready` / `vLLM exited before becoming ready`** — the error
   includes the last vLLM log lines; also run `colabridge logs -n 100`. Common causes:
   model too large for the GPU (use a smaller preset, lower `--max-model-len`, or
@@ -243,8 +261,9 @@ More detail: [`docs/phases/mvp/overview.md`](docs/phases/mvp/overview.md) and
 
 ## Limitations
 
-- The endpoint is reachable only while `colabridge up` runs locally (the remote vLLM
-  process may keep running, but the tunnel and forward are owned by `up`).
+- The endpoint is reachable only while `colabridge` (wizard/chat) or `colabridge up` runs
+  locally (the remote vLLM process may keep running, but the tunnel and forward are owned
+  by that local command).
 - Tunnel hostname, SSH password, and API key are ephemeral per Colab session.
 - Only vLLM (OpenAI-compatible API) and SSH port forwarding are supported.
 

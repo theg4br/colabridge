@@ -120,3 +120,5 @@ def test_notebook_prints_local_up_command_and_connection_json() -> None:
     assert '"password": SSH_PASSWORD' in all_code
     assert 'secrets.token_urlsafe(12)' in all_code
     assert "ssh://localhost:{int(ssh_port)}" in all_code
+    assert "print(json.dumps(connection))" in all_code
+    assert "run `colabridge` and paste that JSON" in all_code

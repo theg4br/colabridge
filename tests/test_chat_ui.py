@@ -1,0 +1,287 @@
+from __future__ import annotations
+
+import io
+import json
+from collections import deque
+from typing import Any, Callable
+
+import httpx
+import pytest
+from rich.console import Console
+
+from colabridge import chat, chat_ui
+from colabridge.errors import ColabridgeError
+from helpers import FakeOpenAIServer
+
+
+class FakePromptSession:
+    def __init__(
+        self,
+        lines: list[Any],
+        on_prompt: Callable[[int], None] | None = None,
+    ) -> None:
+        self.lines = deque(lines)
+        self.on_prompt = on_prompt
+        self.prompts: list[tuple[Any, ...]] = []
+
+    def prompt(self, *args: Any, **kwargs: Any) -> str:
+        self.prompts.append((args, kwargs))
+        if self.on_prompt is not None:
+            self.on_prompt(len(self.prompts))
+        if not self.lines:
+            raise EOFError
+        item = self.lines.popleft()
+        if isinstance(item, BaseException):
+            raise item
+        return str(item)
+
+
+def _console() -> tuple[Console, io.StringIO]:
+    buffer = io.StringIO()
+    console = Console(
+        file=buffer,
+        force_terminal=False,
+        color_system=None,
+        width=100,
+        markup=True,
+        highlight=False,
+    )
+    return console, buffer
+
+
+def test_terminal_chat_streams_handles_commands_and_history() -> None:
+    with FakeOpenAIServer(chat_chunks=["Hi", " there"]) as server:
+        prompt = FakePromptSession(
+            ["first", "/status", "/reset", "/help", "/nope", "second", "/quit"]
+        )
+        console, buffer = _console()
+        chat_ui.run_terminal_chat(
+            f"http://127.0.0.1:{server.port}/v1",
+            "key",
+            "my-model",
+            session={
+                "local_port": 8000,
+                "remote_port": 8000,
+                "gpu": "Tesla T4",
+            },
+            console=console,
+            prompt_session_factory=lambda: prompt,
+        )
+        output = buffer.getvalue()
+
+        assert "colabridge" in output
+        assert "my-model" in output
+        assert f"http://127.0.0.1:{server.port}/v1" in output
+        assert "Tesla T4" in output
+        assert output.count("Hi there") == 2
+        assert "Conversation reset." in output
+        assert "1 user turn(s) in history" in output
+        assert "Commands" in output
+        assert "Unknown command /nope." in output
+        assert "/status" in output
+
+        posts = [r for r in server.requests if r["method"] == "POST"]
+        assert len(posts) == 2
+        first_body = json.loads(posts[0]["body"])
+        second_body = json.loads(posts[1]["body"])
+        assert first_body["messages"] == [{"role": "user", "content": "first"}]
+        assert second_body["messages"] == [{"role": "user", "content": "second"}]
+        assert second_body["model"] == "my-model"
+
+
+def test_terminal_chat_error_drops_pending_message_and_recovers() -> None:
+    with FakeOpenAIServer(chat_chunks=["ok"], chat_status=500) as server:
+        def on_prompt(count: int) -> None:
+            if count == 2:
+                server.chat_status = 200
+
+        prompt = FakePromptSession(["first", "second", "/exit"], on_prompt=on_prompt)
+        console, buffer = _console()
+        chat_ui.run_terminal_chat(
+            f"http://127.0.0.1:{server.port}/v1",
+            "key",
+            "model",
+            console=console,
+            prompt_session_factory=lambda: prompt,
+        )
+        output = buffer.getvalue()
+        assert "error:" in output
+        assert "HTTP 500" in output
+        assert "ok" in output
+        posts = [r for r in server.requests if r["method"] == "POST"]
+        second_body = json.loads(posts[1]["body"])
+        assert second_body["messages"] == [{"role": "user", "content": "second"}]
+
+
+def test_terminal_chat_handles_cancel_during_stream(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[list[dict[str, str]]] = []
+
+    def fake_stream_chat(
+        client: Any,
+        base_url: str,
+        api_key: str,
+        model: str,
+        messages: list[dict[str, str]],
+    ) -> Any:
+        calls.append([dict(message) for message in messages])
+        if len(calls) == 1:
+            yield "partial"
+            raise KeyboardInterrupt
+        yield "done"
+
+    monkeypatch.setattr(chat_ui, "stream_chat", fake_stream_chat)
+    prompt = FakePromptSession(["first", "second", "/exit"])
+    console, buffer = _console()
+    chat_ui.run_terminal_chat(
+        "http://127.0.0.1:8000/v1",
+        "key",
+        "model",
+        client=httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(200))),
+        console=console,
+        prompt_session_factory=lambda: prompt,
+    )
+    output = buffer.getvalue()
+    assert "partial" in output
+    assert "cancelled" in output
+    assert "done" in output
+    assert calls[1] == [{"role": "user", "content": "second"}]
+
+
+def test_terminal_chat_handles_prompt_interrupt_eof_and_multiline() -> None:
+    with FakeOpenAIServer(chat_chunks=["ok"]) as server:
+        prompt = FakePromptSession(
+            [KeyboardInterrupt(), "line1\nline2", "/exit"]
+        )
+        console, buffer = _console()
+        chat_ui.run_terminal_chat(
+            f"http://127.0.0.1:{server.port}/v1",
+            "key",
+            "model",
+            console=console,
+            prompt_session_factory=lambda: prompt,
+        )
+        output = buffer.getvalue()
+        assert "Use /exit or Ctrl+D to leave." in output
+        body = json.loads(server.requests[0]["body"])
+        assert body["messages"] == [{"role": "user", "content": "line1\nline2"}]
+
+        prompt2 = FakePromptSession([EOFError()])
+        console2, buffer2 = _console()
+        chat_ui.run_terminal_chat(
+            f"http://127.0.0.1:{server.port}/v1",
+            "key",
+            "model",
+            client=httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(500))),
+            console=console2,
+            prompt_session_factory=lambda: prompt2,
+        )
+        assert "colabridge" in buffer2.getvalue()
+
+
+def test_terminal_chat_ignores_blank_input() -> None:
+    with FakeOpenAIServer(chat_chunks=["ok"]) as server:
+        prompt = FakePromptSession(["  ", "/exit"])
+        console, _ = _console()
+        chat_ui.run_terminal_chat(
+            f"http://127.0.0.1:{server.port}/v1",
+            "key",
+            "model",
+            console=console,
+            prompt_session_factory=lambda: prompt,
+        )
+        assert server.requests == []
+
+
+def test_terminal_chat_system_prompt_and_status() -> None:
+    with FakeOpenAIServer(chat_chunks=["ok"]) as server:
+        prompt = FakePromptSession(["/status", "hi", "/exit"])
+        console, buffer = _console()
+        chat_ui.run_terminal_chat(
+            f"http://127.0.0.1:{server.port}/v1",
+            "key",
+            "model",
+            system="be brief",
+            console=console,
+            prompt_session_factory=lambda: prompt,
+        )
+        body = json.loads(server.requests[0]["body"])
+        assert body["messages"] == [
+            {"role": "system", "content": "be brief"},
+            {"role": "user", "content": "hi"},
+        ]
+        assert "0 user turn(s)" in buffer.getvalue()
+
+
+def test_run_chat_selects_terminal_ui_or_plain_repl(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    terminal_calls: list[dict[str, Any]] = []
+    repl_calls: list[dict[str, Any]] = []
+
+    def fake_terminal(base_url: str, api_key: str, model: str, **kwargs: Any) -> None:
+        terminal_calls.append(
+            {"args": (base_url, api_key, model), "kwargs": kwargs}
+        )
+
+    def fake_repl(base_url: str, api_key: str, model: str, **kwargs: Any) -> None:
+        repl_calls.append({"args": (base_url, api_key, model), "kwargs": kwargs})
+
+    monkeypatch.setattr(chat_ui, "run_terminal_chat", fake_terminal)
+    monkeypatch.setattr(chat, "run_repl", fake_repl)
+
+    session = {"local_port": 8000}
+    chat.run_chat(
+        "http://x/v1",
+        "key",
+        "model",
+        system="sys",
+        session=session,
+        interactive=True,
+    )
+    assert terminal_calls == [
+        {
+            "args": ("http://x/v1", "key", "model"),
+            "kwargs": {"system": "sys", "session": session, "client": None},
+        }
+    ]
+    assert repl_calls == []
+
+    chat.run_chat(
+        "http://x/v1",
+        "key",
+        "model",
+        system="sys",
+        interactive=False,
+        emit=lambda *a, **k: None,
+    )
+    assert len(repl_calls) == 1
+    assert repl_calls[0]["args"] == ("http://x/v1", "key", "model")
+    assert repl_calls[0]["kwargs"]["system"] == "sys"
+    assert callable(repl_calls[0]["kwargs"]["input_fn"])
+    assert callable(repl_calls[0]["kwargs"]["emit"])
+
+
+def test_build_prompt_session_has_ui_features() -> None:
+    session = chat_ui._build_prompt_session("model", "http://127.0.0.1:8000/v1")
+    assert session.completer is not None
+    assert session.history is not None
+    assert session.bottom_toolbar is not None
+
+
+def test_stream_response_handles_error() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(401, json={"error": {"message": "bad key"}})
+
+    console, _ = _console()
+    client = httpx.Client(transport=httpx.MockTransport(handler), trust_env=False)
+    with pytest.raises(ColabridgeError, match="HTTP 401"):
+        chat_ui.stream_response(
+            console,
+            client,
+            "http://127.0.0.1:8000/v1",
+            "key",
+            "model",
+            [{"role": "user", "content": "hi"}],
+        )

@@ -22,8 +22,9 @@ quick tunnel.
 1. Choose your runtime (**Runtime -> Change runtime type -> GPU**).
 2. Optionally edit the config cell (`SSH_PASSWORD`, `SSH_PORT`).
 3. Run the config cell, the helper definitions cell, and the bootstrap cell.
-4. Copy the `colabridge up ...` command printed at the end and run it on your local
-   machine.
+4. On your local machine, run `colabridge` (no arguments) and paste the Connection JSON
+   printed at the end. It guides you through model/runtime selection and opens a chat
+   terminal.
 
 The tunnel hostname and password are ephemeral: re-running the bootstrap cell creates new
 ones. Keep this browser tab open while using the GPU.
@@ -49,18 +50,18 @@ cell can take a minute on a fresh runtime.
 
 AFTER_MD = """## 4. Next steps
 
-Copy the `colabridge up ...` command printed above and run it locally. It installs vLLM on
-this Colab VM, starts your model, and forwards the OpenAI-compatible API to
-`http://127.0.0.1:8000/v1` on your machine.
-
-If you prefer to paste connection details manually:
+On your local machine run:
 
 ```bash
-colabridge up --host <host> --password '<password>' --preset qwen2.5-3b
+colabridge
 ```
 
-Use `colabridge presets` locally to see all presets, or pass any HuggingFace model ID with
-`--model`.
+Paste the Connection JSON printed above. The wizard installs vLLM on this Colab VM, lets
+you choose a model and runtime, forwards the OpenAI-compatible API to
+`http://127.0.0.1:8000/v1`, and opens an interactive chat terminal.
+
+For scripted or non-interactive use, run the `colabridge up ...` command printed above, or
+pass any HuggingFace model ID with `--model`.
 """
 
 KEEPALIVE_MD = """## Optional: keep the runtime alive
@@ -232,12 +233,13 @@ connection = {
 }
 
 print("Colabridge SSH tunnel is ready. Keep this Colab tab open while using the GPU.\n")
-print("Connection JSON:")
-print(json.dumps(connection, indent=2))
-print("\nRun this on your local machine to serve a model:")
+print("Connection JSON (copy this line):")
+print(json.dumps(connection))
+print("\nOn your local machine, run `colabridge` and paste that JSON when asked.")
+print("\nOr start directly with:")
 print(
     f"colabridge up --host {host} --password {shlex.quote(SSH_PASSWORD)}"
-    " --preset qwen2.5-3b"
+    " --preset qwen2.5-3b --chat"
 )
 '''
 

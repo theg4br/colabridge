@@ -22,8 +22,9 @@ for remote management by the local CLI. It does **not** install or start models 
    - Starts `cloudflared tunnel --no-autoupdate --url ssh://localhost:<SSH_PORT>` detached,
      stores its PID and log, and waits (up to 60 s) for the
      `https://<random>.trycloudflare.com` hostname to appear in the log.
-   - Prints a connection JSON object (`host`, `user`, `password`, `ssh_port`) and a ready
-     `colabridge up ...` command.
+   - Prints a single-line connection JSON object (`host`, `user`, `password`, `ssh_port`) to
+     paste into `colabridge`, plus an optional ready `colabridge up ... --chat` command for
+     scripted use.
 3. **Keep-alive cell** (optional, not run automatically): sleeps forever to keep the
    runtime active while the notebook tab stays open.
 

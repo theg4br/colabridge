@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import functools
+import os
 import shlex
+import sys
 from pathlib import Path
 from typing import Any, Callable, List, Optional
 
@@ -11,6 +13,7 @@ import typer
 
 from . import __version__
 from .chat import run_prompt, run_repl
+from .chat_ui import run_terminal_chat
 from .cloudflared import ensure_cloudflared, normalize_tunnel_host
 from .config import (
     DEFAULT_GPU_MEMORY_UTILIZATION,
@@ -33,11 +36,12 @@ from .serve import (
     stop_remote_server,
 )
 from .ssh import ParamikoSSH, SSHBackend
-from .state import clear_session, load_session
+from .state import clear_session, load_connection, load_session
+from .wizard import run_wizard
 
 app = typer.Typer(
     add_completion=False,
-    no_args_is_help=True,
+    no_args_is_help=False,
     help="Run models on Google Colab GPUs and reach them locally over an SSH tunnel.",
 )
 
@@ -65,8 +69,9 @@ def _version_callback(value: bool) -> None:
         raise typer.Exit()
 
 
-@app.callback()
+@app.callback(invoke_without_command=True)
 def _main_callback(
+    ctx: typer.Context,
     version: bool = typer.Option(
         False,
         "--version",
@@ -76,30 +81,78 @@ def _main_callback(
     ),
 ) -> None:
     """colabridge: Colab GPU models behind a local OpenAI-compatible endpoint."""
+    if ctx.invoked_subcommand is None:
+        _run_start(
+            host=os.environ.get("COLABRIDGE_HOST"),
+            password=os.environ.get("COLABRIDGE_PASSWORD"),
+        )
+
+
+@handle_errors
+def _run_start(
+    *,
+    host: Optional[str] = None,
+    password: Optional[str] = None,
+    preset: Optional[str] = None,
+    model: Optional[str] = None,
+    cloudflared: Optional[str] = None,
+) -> None:
+    run_wizard(
+        host=host,
+        password=password,
+        preset=preset,
+        model=model,
+        cloudflared=cloudflared,
+        emit=typer.echo,
+    )
 
 
 def resolve_credentials(
     host: Optional[str], password: Optional[str]
 ) -> tuple[str, str]:
-    """Resolve SSH credentials from flags/env with session-state fallback."""
+    """Resolve SSH credentials from flags/env with session and profile fallback."""
     session = load_session() or {}
-    resolved_host = host or session.get("host")
+    profile = load_connection() or {}
+    resolved_host = host or session.get("host") or profile.get("host")
     if not resolved_host:
         raise ColabridgeError(
-            "Missing --host (or COLABRIDGE_HOST, or an active session from "
-            "'colabridge up')."
+            "Missing --host (or COLABRIDGE_HOST, or an active saved connection from "
+            "'colabridge')."
         )
     normalized_host = normalize_tunnel_host(str(resolved_host))
     resolved_password = password
     if not resolved_password:
         if session.get("host") == normalized_host:
             resolved_password = session.get("password")
+        elif profile.get("host") == normalized_host:
+            resolved_password = profile.get("password")
     if not resolved_password:
         raise ColabridgeError(
-            "Missing --password (or COLABRIDGE_PASSWORD, or an active session from "
-            "'colabridge up')."
+            "Missing --password (or COLABRIDGE_PASSWORD, or an active saved connection "
+            "from 'colabridge')."
         )
     return normalized_host, str(resolved_password)
+
+
+def _start_chat(
+    base_url: str,
+    api_key: str,
+    model: str,
+    *,
+    system: Optional[str] = None,
+    session: Optional[dict[str, Any]] = None,
+) -> None:
+    """Open the rich terminal UI when interactive, else the line-based REPL."""
+    if sys.stdin.isatty() and sys.stdout.isatty():
+        run_terminal_chat(
+            base_url,
+            api_key,
+            model,
+            system=system,
+            session=session,
+        )
+    else:
+        run_repl(base_url, api_key, model, system=system)
 
 
 def _connect_backend(
@@ -231,15 +284,39 @@ def up(
         system = system_prompt
 
         def on_ready(session: dict[str, Any]) -> None:
-            typer.echo("Starting chat REPL. Type /exit to leave and close the tunnel.")
-            run_repl(
+            typer.echo("Starting chat. Type /exit to leave and close the tunnel.")
+            _start_chat(
                 session["base_url"],
                 session["api_key"],
                 session.get("served_model_name") or session["model"],
                 system=system,
+                session=session,
             )
 
     run_up(options, emit=typer.echo, on_ready=on_ready)
+
+
+@app.command()
+@handle_errors
+def start(
+    host: Optional[str] = _host_option(),
+    password: Optional[str] = _password_option(),
+    preset: Optional[str] = typer.Option(
+        None, "--preset", help="Preset to use (skips the model picker)."
+    ),
+    model: Optional[str] = typer.Option(
+        None, "--model", help="HuggingFace model ID (skips the model picker)."
+    ),
+    cloudflared: Optional[str] = _cloudflared_option(),
+) -> None:
+    """One-command guided setup: connect, choose a model/runtime, and chat."""
+    _run_start(
+        host=host,
+        password=password,
+        preset=preset,
+        model=model,
+        cloudflared=cloudflared,
+    )
 
 
 @app.command()
@@ -267,8 +344,8 @@ def notebook(
     else:
         typer.echo("The SSH password is embedded in the notebook's config cell.")
     typer.echo(
-        "Open it in Google Colab with a GPU runtime, run the cells, and copy the "
-        "'colabridge up ...' command printed at the end."
+        "Open it in Google Colab with a GPU runtime, run the cells, then run "
+        "'colabridge' locally and paste the printed Connection JSON."
     )
 
 
@@ -379,7 +456,7 @@ def chat(
         None, "--prompt", "-p", help="Send a single prompt, print the reply, and exit."
     ),
 ) -> None:
-    """Chat with the model behind the forwarded endpoint (from a session started by 'up')."""
+    """Chat with the model behind the forwarded endpoint (active session or flags)."""
     session = load_session() or {}
     resolved_base_url = base_url or session.get("base_url")
     resolved_api_key = api_key or session.get("api_key")
@@ -408,15 +485,17 @@ def chat(
             system=system_prompt,
         )
         return
-    typer.echo(
-        f"Chatting with {resolved_model} at {resolved_base_url} "
-        "(commands: /reset, /exit, /help)"
-    )
-    run_repl(
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        typer.echo(
+            f"Chatting with {resolved_model} at {resolved_base_url} "
+            "(commands: /reset, /exit, /help)"
+        )
+    _start_chat(
         str(resolved_base_url),
         str(resolved_api_key),
         str(resolved_model),
         system=system_prompt,
+        session=session,
     )
 
 

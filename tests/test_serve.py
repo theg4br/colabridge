@@ -118,6 +118,7 @@ def test_run_up_full_flow_install_start_forward_and_cleanup() -> None:
         assert observed["served_model_name"] == "Qwen/Qwen2.5-3B-Instruct"
         assert observed["local_port"] > 0
         assert observed["remote_port"] == 8000
+        assert observed["gpu"] == "Tesla T4, 15360 MiB"
         assert observed["api_key"].startswith("sk-colabridge-")
 
         assert backend.connected is True

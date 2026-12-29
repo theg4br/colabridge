@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from typing import Any, Callable, Iterator
 
 import httpx
@@ -215,3 +216,41 @@ def run_repl(
     finally:
         if owns_client:
             http.close()
+
+
+def run_chat(
+    base_url: str,
+    api_key: str,
+    model: str,
+    *,
+    system: str | None = None,
+    session: dict[str, Any] | None = None,
+    client: httpx.Client | None = None,
+    interactive: bool | None = None,
+    input_fn: Callable[[str], str] = input,
+    emit: EmitFn = _print_emit,
+) -> None:
+    """Run the rich terminal chat UI when interactive, else the plain REPL."""
+    if interactive is None:
+        interactive = sys.stdin.isatty() and sys.stdout.isatty()
+    if interactive:
+        from .chat_ui import run_terminal_chat
+
+        run_terminal_chat(
+            base_url,
+            api_key,
+            model,
+            system=system,
+            session=session,
+            client=client,
+        )
+        return
+    run_repl(
+        base_url,
+        api_key,
+        model,
+        system=system,
+        client=client,
+        input_fn=input_fn,
+        emit=emit,
+    )
