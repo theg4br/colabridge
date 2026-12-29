@@ -1,0 +1,327 @@
+"""Source of the self-contained Colab notebook and nbformat helpers.
+
+The notebook only boots SSH access (sshd + cloudflared quick tunnel). Model installation
+and serving are driven from the local CLI over that SSH connection.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+CONFIG_START = "# >>> colabridge config"
+CONFIG_END = "# <<< colabridge config"
+DEFAULT_SSH_PORT = 2222
+
+INTRO_MD = """# Colabridge: Colab GPU access from your local machine
+
+This notebook turns a Colab GPU runtime into an SSH-accessible server and exposes it
+through a [cloudflared](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/)
+quick tunnel.
+
+1. Choose your runtime (**Runtime -> Change runtime type -> GPU**).
+2. Optionally edit the config cell (`SSH_PASSWORD`, `SSH_PORT`).
+3. Run the config cell, the helper definitions cell, and the bootstrap cell.
+4. Copy the `colabridge up ...` command printed at the end and run it on your local
+   machine.
+
+The tunnel hostname and password are ephemeral: re-running the bootstrap cell creates new
+ones. Keep this browser tab open while using the GPU.
+"""
+
+CONFIG_MD = """## 1. Configuration
+
+Leave `SSH_PASSWORD` empty to generate a random password at runtime. Run this cell before
+the bootstrap cell.
+"""
+
+HELPERS_MD = """## 2. Helper definitions
+
+This cell only defines functions. Run it once; then run the bootstrap cell.
+"""
+
+BOOTSTRAP_MD = """## 3. Start SSH + tunnel
+
+Installs `openssh-server` and `cloudflared` if needed, starts sshd on localhost, opens the
+quick tunnel, and prints the connection details plus a ready-to-run local command. This
+cell can take a minute on a fresh runtime.
+"""
+
+AFTER_MD = """## 4. Next steps
+
+Copy the `colabridge up ...` command printed above and run it locally. It installs vLLM on
+this Colab VM, starts your model, and forwards the OpenAI-compatible API to
+`http://127.0.0.1:8000/v1` on your machine.
+
+If you prefer to paste connection details manually:
+
+```bash
+colabridge up --host <host> --password '<password>' --preset qwen2.5-3b
+```
+
+Use `colabridge presets` locally to see all presets, or pass any HuggingFace model ID with
+`--model`.
+"""
+
+KEEPALIVE_MD = """## Optional: keep the runtime alive
+
+Colab disconnects idle runtimes. Running the next cell keeps this runtime active until you
+interrupt it or close the tab (subject to Colab's own session limits).
+"""
+
+CONFIG_CODE = f"""{CONFIG_START}
+# Leave SSH_PASSWORD empty to generate a random password at runtime.
+SSH_PASSWORD = ""
+SSH_PORT = {DEFAULT_SSH_PORT}
+{CONFIG_END}
+"""
+
+HELPERS_CODE = r'''import json
+import os
+import re
+import secrets
+import shlex
+import subprocess
+import time
+from pathlib import Path
+
+WORK_DIR = Path("/content/colabridge")
+TUNNEL_URL_RE = re.compile(r"https://([a-zA-Z0-9-]+\.trycloudflare\.com)")
+
+
+def run(cmd, check=True):
+    """Run a command (string -> shell, list -> direct) and return the completed process."""
+    result = subprocess.run(
+        cmd, shell=isinstance(cmd, str), text=True, capture_output=True
+    )
+    if check and result.returncode != 0:
+        raise RuntimeError(
+            f"Command failed ({result.returncode}): {cmd}\n{result.stdout}\n{result.stderr}"
+        )
+    return result
+
+
+def extract_tunnel_hostname(text):
+    """Return the last *.trycloudflare.com hostname found in cloudflared output."""
+    matches = TUNNEL_URL_RE.findall(text)
+    return matches[-1] if matches else None
+
+
+def build_sshd_config(ssh_port, pid_file):
+    """Build a dedicated sshd config bound to localhost for the colabridge session."""
+    return "\n".join(
+        [
+            f"Port {int(ssh_port)}",
+            "ListenAddress 127.0.0.1",
+            "HostKey /etc/ssh/ssh_host_rsa_key",
+            "HostKey /etc/ssh/ssh_host_ecdsa_key",
+            "HostKey /etc/ssh/ssh_host_ed25519_key",
+            "PermitRootLogin yes",
+            "PasswordAuthentication yes",
+            "KbdInteractiveAuthentication no",
+            "UsePAM no",
+            "PrintMotd no",
+            f"PidFile {pid_file}",
+        ]
+    ) + "\n"
+
+
+def stop_pid_file(pid_file):
+    """Terminate the process referenced by pid_file (if any) and remove the file."""
+    pid_file = Path(pid_file)
+    if pid_file.exists():
+        try:
+            os.kill(int(pid_file.read_text().strip()), 15)
+            time.sleep(0.2)
+        except (ValueError, ProcessLookupError, PermissionError, OSError):
+            pass
+        pid_file.unlink(missing_ok=True)
+
+
+def ensure_openssh():
+    if not Path("/usr/sbin/sshd").exists():
+        print("Installing openssh-server...")
+        run(
+            "apt-get update -qq && "
+            "DEBIAN_FRONTEND=noninteractive apt-get install -y -qq openssh-server"
+        )
+    Path("/run/sshd").mkdir(parents=True, exist_ok=True)
+    run("ssh-keygen -A")
+
+
+def start_sshd(ssh_port, password):
+    WORK_DIR.mkdir(parents=True, exist_ok=True)
+    pid_file = WORK_DIR / "sshd.pid"
+    stop_pid_file(pid_file)
+    # chpasswd reads "user:password" from stdin, so the password is never shell-interpolated.
+    subprocess.run(["chpasswd"], input=f"root:{password}\n", text=True, check=True)
+    config_path = WORK_DIR / "sshd_config"
+    config_path.write_text(build_sshd_config(ssh_port, pid_file))
+    run(["/usr/sbin/sshd", "-f", str(config_path)])
+    time.sleep(0.5)
+    if not pid_file.exists():
+        raise RuntimeError(
+            f"sshd did not start; check that port {ssh_port} is free and retry"
+        )
+    return pid_file
+
+
+def ensure_cloudflared():
+    binary = WORK_DIR / "bin" / "cloudflared"
+    if binary.exists():
+        return binary
+    binary.parent.mkdir(parents=True, exist_ok=True)
+    arch = "arm64" if os.uname().machine in ("aarch64", "arm64") else "amd64"
+    url = (
+        "https://github.com/cloudflare/cloudflared/releases/latest/download/"
+        f"cloudflared-linux-{arch}"
+    )
+    print("Downloading cloudflared...")
+    run(["curl", "-fsSL", "-o", str(binary), url])
+    binary.chmod(0o755)
+    return binary
+
+
+def start_tunnel(ssh_port):
+    WORK_DIR.mkdir(parents=True, exist_ok=True)
+    pid_file = WORK_DIR / "cloudflared.pid"
+    stop_pid_file(pid_file)
+    log_path = WORK_DIR / "cloudflared.log"
+    log_path.write_text("")
+    binary = ensure_cloudflared()
+    with open(log_path, "ab") as log_fh:
+        proc = subprocess.Popen(
+            [
+                str(binary),
+                "tunnel",
+                "--no-autoupdate",
+                "--url",
+                f"ssh://localhost:{int(ssh_port)}",
+            ],
+            stdout=log_fh,
+            stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    pid_file.write_text(str(proc.pid))
+    deadline = time.time() + 60
+    while time.time() < deadline:
+        host = extract_tunnel_hostname(log_path.read_text(errors="ignore"))
+        if host:
+            return host
+        if proc.poll() is not None:
+            raise RuntimeError(
+                "cloudflared exited early:\n"
+                + log_path.read_text(errors="ignore")[-2000:]
+            )
+        time.sleep(1)
+    raise RuntimeError(f"Timed out waiting for the cloudflared tunnel; see {log_path}")
+'''
+
+BOOTSTRAP_CODE = r'''SSH_PASSWORD = SSH_PASSWORD or secrets.token_urlsafe(12)
+
+ensure_openssh()
+start_sshd(SSH_PORT, SSH_PASSWORD)
+host = start_tunnel(SSH_PORT)
+
+connection = {
+    "host": host,
+    "user": "root",
+    "password": SSH_PASSWORD,
+    "ssh_port": int(SSH_PORT),
+}
+
+print("Colabridge SSH tunnel is ready. Keep this Colab tab open while using the GPU.\n")
+print("Connection JSON:")
+print(json.dumps(connection, indent=2))
+print("\nRun this on your local machine to serve a model:")
+print(
+    f"colabridge up --host {host} --password {shlex.quote(SSH_PASSWORD)}"
+    " --preset qwen2.5-3b"
+)
+'''
+
+KEEPALIVE_CODE = r'''# Optional: run this cell to keep the Colab runtime active while you use the GPU.
+import time
+
+print("Keeping the Colab runtime alive. Interrupt this cell to stop.")
+while True:
+    time.sleep(60)
+'''
+
+
+def render_config_code(
+    password: str | None = None, ssh_port: int | None = None
+) -> str:
+    """Render the config cell source with optional injected values."""
+    password_value = "" if password is None else password
+    port_value = DEFAULT_SSH_PORT if ssh_port is None else int(ssh_port)
+    return "\n".join(
+        [
+            CONFIG_START,
+            "# Leave SSH_PASSWORD empty to generate a random password at runtime.",
+            f"SSH_PASSWORD = {password_value!r}",
+            f"SSH_PORT = {port_value}",
+            CONFIG_END,
+            "",
+        ]
+    )
+
+
+def _source_lines(text: str) -> list[str]:
+    return text.splitlines(keepends=True)
+
+
+def markdown_cell(text: str) -> dict[str, Any]:
+    return {
+        "cell_type": "markdown",
+        "metadata": {},
+        "source": _source_lines(text),
+    }
+
+
+def code_cell(text: str) -> dict[str, Any]:
+    return {
+        "cell_type": "code",
+        "execution_count": None,
+        "metadata": {},
+        "outputs": [],
+        "source": _source_lines(text),
+    }
+
+
+def build_notebook(
+    password: str | None = None, ssh_port: int | None = None
+) -> dict[str, Any]:
+    """Build the nbformat 4.5 notebook structure."""
+    cells = [
+        markdown_cell(INTRO_MD),
+        markdown_cell(CONFIG_MD),
+        code_cell(render_config_code(password, ssh_port)),
+        markdown_cell(HELPERS_MD),
+        code_cell(HELPERS_CODE),
+        markdown_cell(BOOTSTRAP_MD),
+        code_cell(BOOTSTRAP_CODE),
+        markdown_cell(AFTER_MD),
+        markdown_cell(KEEPALIVE_MD),
+        code_cell(KEEPALIVE_CODE),
+    ]
+    return {
+        "cells": cells,
+        "metadata": {
+            "kernelspec": {
+                "display_name": "Python 3",
+                "language": "python",
+                "name": "python3",
+            },
+            "language_info": {"name": "python"},
+            "colab": {"provenance": []},
+        },
+        "nbformat": 4,
+        "nbformat_minor": 5,
+    }
+
+
+def notebook_json(password: str | None = None, ssh_port: int | None = None) -> str:
+    """Serialize the notebook with stable formatting."""
+    return json.dumps(build_notebook(password, ssh_port), indent=1, ensure_ascii=False) + "\n"
