@@ -237,6 +237,10 @@ More detail: [`docs/phases/mvp/overview.md`](docs/phases/mvp/overview.md) and
 
 ## Troubleshooting
 
+- **`sshd did not start` / `sshd exited during startup`** — the notebook prints the
+  `/content/colabridge/sshd.log` excerpt. If the port is busy, set another `SSH_PORT` in
+  the config cell (e.g. `2223`) and re-run the bootstrap cell. Updating to the latest
+  notebook fixes older cryptic failures by running sshd in the foreground with logs.
 - **`SSH authentication failed`** — the Colab notebook bootstrap cell was re-run (new
   password) or the tunnel expired. Re-run it and use the new host/password.
 - **`Could not connect to Colab through ...`** — the notebook runtime disconnected or
