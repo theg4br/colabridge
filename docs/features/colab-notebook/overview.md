@@ -17,6 +17,10 @@ for remote management by the local CLI. It does **not** install or start models 
    - Writes a dedicated sshd config under `/content/colabridge/sshd_config` listening on
      `127.0.0.1:<SSH_PORT>` with `PermitRootLogin yes`, `PasswordAuthentication yes`,
      `UsePAM no`, and a PID file. Restarts any previous colabridge sshd.
+   - Rejects a busy `SSH_PORT` with an actionable error, validates the config with
+     `sshd -t`, runs sshd in the foreground (`-D -e`) with output captured to
+     `/content/colabridge/sshd.log`, and waits until it listens on `127.0.0.1:<SSH_PORT>`.
+     Startup failures include the sshd log excerpt.
    - Downloads `cloudflared` (linux amd64/arm64) into `/content/colabridge/bin/cloudflared`
      if missing.
    - Starts `cloudflared tunnel --no-autoupdate --url ssh://localhost:<SSH_PORT>` detached,

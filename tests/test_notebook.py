@@ -114,6 +114,120 @@ def test_build_sshd_config() -> None:
     assert config.endswith("\n")
 
 
+def _fake_sshd_env(
+    ns: dict,
+    *,
+    config_check_returncode: int = 0,
+    config_check_stderr: str = "",
+    popen_poll: int | None = None,
+    popen_writes: bytes = b"",
+) -> dict:
+    from types import SimpleNamespace
+
+    state: dict = {"runs": [], "popens": []}
+
+    def fake_run(cmd: list[str], **kwargs: object) -> SimpleNamespace:
+        state["runs"].append(cmd)
+        if "-t" in cmd:
+            return SimpleNamespace(
+                returncode=config_check_returncode,
+                stdout="",
+                stderr=config_check_stderr,
+            )
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    class FakeProc:
+        pid = 4321
+
+        def poll(self) -> int | None:
+            return popen_poll
+
+    def fake_popen(cmd: list[str], **kwargs: object) -> FakeProc:
+        state["popens"].append(cmd)
+        if popen_writes:
+            kwargs["stdout"].write(popen_writes)  # type: ignore[union-attr]
+        return FakeProc()
+
+    ns["subprocess"] = SimpleNamespace(
+        run=fake_run, Popen=fake_popen, DEVNULL=-3, STDOUT=-2
+    )
+    return state
+
+
+def test_start_sshd_runs_foreground_and_writes_pid(tmp_path: Path) -> None:
+    ns = _helpers_namespace()
+    ns["WORK_DIR"] = tmp_path
+    calls = {"count": 0}
+
+    def port_in_use(port: int) -> bool:
+        calls["count"] += 1
+        return calls["count"] > 1
+
+    ns["_port_in_use"] = port_in_use
+    state = _fake_sshd_env(ns)
+
+    pid_file = ns["start_sshd"](2222, "secret")
+
+    assert pid_file == tmp_path / "sshd.pid"
+    assert pid_file.read_text() == "4321"
+    assert (tmp_path / "sshd_config").exists()
+    assert (tmp_path / "sshd.log").exists()
+    assert state["runs"][0] == ["chpasswd"]
+    assert state["runs"][1] == [
+        "/usr/sbin/sshd",
+        "-t",
+        "-f",
+        str(tmp_path / "sshd_config"),
+    ]
+    assert state["popens"] == [
+        [
+            "/usr/sbin/sshd",
+            "-D",
+            "-e",
+            "-f",
+            str(tmp_path / "sshd_config"),
+        ]
+    ]
+
+
+def test_start_sshd_reports_log_when_process_exits(tmp_path: Path) -> None:
+    ns = _helpers_namespace()
+    ns["WORK_DIR"] = tmp_path
+    ns["_port_in_use"] = lambda port: False
+    _fake_sshd_env(
+        ns,
+        popen_poll=1,
+        popen_writes=b"Bind to port 2222 on 127.0.0.1 failed: Address already in use\n",
+    )
+
+    with pytest.raises(RuntimeError, match="sshd exited during startup") as excinfo:
+        ns["start_sshd"](2222, "secret")
+    assert "Bind to port 2222" in str(excinfo.value)
+    assert not (tmp_path / "sshd.pid").exists()
+
+
+def test_start_sshd_rejects_busy_port(tmp_path: Path) -> None:
+    ns = _helpers_namespace()
+    ns["WORK_DIR"] = tmp_path
+    ns["_port_in_use"] = lambda port: True
+
+    with pytest.raises(RuntimeError, match="Port 2222 is already in use"):
+        ns["start_sshd"](2222, "secret")
+
+
+def test_start_sshd_reports_invalid_config(tmp_path: Path) -> None:
+    ns = _helpers_namespace()
+    ns["WORK_DIR"] = tmp_path
+    ns["_port_in_use"] = lambda port: False
+    _fake_sshd_env(
+        ns, config_check_returncode=255, config_check_stderr="bad configuration option"
+    )
+
+    with pytest.raises(RuntimeError, match="Invalid sshd config") as excinfo:
+        ns["start_sshd"](2222, "secret")
+    assert "bad configuration option" in str(excinfo.value)
+
+
 def test_notebook_prints_local_up_command_and_connection_json() -> None:
     all_code = "\n".join(_cell_source(cell) for cell in _cells("code"))
     assert "colabridge up --host {host} --password" in all_code

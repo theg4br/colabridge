@@ -82,6 +82,7 @@ import os
 import re
 import secrets
 import shlex
+import socket
 import subprocess
 import time
 from pathlib import Path
@@ -132,8 +133,19 @@ def stop_pid_file(pid_file):
     pid_file = Path(pid_file)
     if pid_file.exists():
         try:
-            os.kill(int(pid_file.read_text().strip()), 15)
-            time.sleep(0.2)
+            pid = int(pid_file.read_text().strip())
+            os.kill(pid, 15)
+            for _ in range(20):
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    break
+                time.sleep(0.1)
+            else:
+                try:
+                    os.kill(pid, 9)
+                except (ProcessLookupError, PermissionError, OSError):
+                    pass
         except (ValueError, ProcessLookupError, PermissionError, OSError):
             pass
         pid_file.unlink(missing_ok=True)
@@ -146,25 +158,69 @@ def ensure_openssh():
             "apt-get update -qq && "
             "DEBIAN_FRONTEND=noninteractive apt-get install -y -qq openssh-server"
         )
-    Path("/run/sshd").mkdir(parents=True, exist_ok=True)
+    sshd_dir = Path("/run/sshd")
+    sshd_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        sshd_dir.chmod(0o755)
+    except OSError:
+        pass
     run("ssh-keygen -A")
+
+
+def _port_in_use(port):
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.settimeout(0.2)
+        return sock.connect_ex(("127.0.0.1", int(port))) == 0
 
 
 def start_sshd(ssh_port, password):
     WORK_DIR.mkdir(parents=True, exist_ok=True)
     pid_file = WORK_DIR / "sshd.pid"
+    log_path = WORK_DIR / "sshd.log"
     stop_pid_file(pid_file)
+    if _port_in_use(ssh_port):
+        raise RuntimeError(
+            f"Port {ssh_port} is already in use on this Colab VM; "
+            "set SSH_PORT to another port in the config cell and rerun."
+        )
     # chpasswd reads "user:password" from stdin, so the password is never shell-interpolated.
     subprocess.run(["chpasswd"], input=f"root:{password}\n", text=True, check=True)
     config_path = WORK_DIR / "sshd_config"
     config_path.write_text(build_sshd_config(ssh_port, pid_file))
-    run(["/usr/sbin/sshd", "-f", str(config_path)])
-    time.sleep(0.5)
-    if not pid_file.exists():
-        raise RuntimeError(
-            f"sshd did not start; check that port {ssh_port} is free and retry"
+    check = run(["/usr/sbin/sshd", "-t", "-f", str(config_path)], check=False)
+    if check.returncode != 0:
+        raise RuntimeError(f"Invalid sshd config:\n{check.stdout}\n{check.stderr}".strip())
+    log_path.write_text("")
+    # Run sshd in the foreground (-D) with errors on stderr (-e) so startup failures are
+    # captured in sshd.log instead of being hidden by daemonization.
+    with open(log_path, "ab") as log_fh:
+        proc = subprocess.Popen(
+            ["/usr/sbin/sshd", "-D", "-e", "-f", str(config_path)],
+            stdout=log_fh,
+            stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL,
+            start_new_session=True,
         )
-    return pid_file
+    pid_file.write_text(str(proc.pid))
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        if proc.poll() is not None:
+            pid_file.unlink(missing_ok=True)
+            detail = log_path.read_text(errors="ignore")[-2000:].strip()
+            if detail:
+                raise RuntimeError(f"sshd exited during startup:\n{detail}")
+            raise RuntimeError(
+                f"sshd did not start; check that port {ssh_port} is free and retry"
+            )
+        if _port_in_use(ssh_port):
+            return pid_file
+        time.sleep(0.1)
+    detail = log_path.read_text(errors="ignore")[-2000:].strip()
+    stop_pid_file(pid_file)
+    message = f"sshd did not start listening on 127.0.0.1:{ssh_port}"
+    if detail:
+        message += f":\n{detail}"
+    raise RuntimeError(message)
 
 
 def ensure_cloudflared():
