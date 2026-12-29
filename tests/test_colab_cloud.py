@@ -1017,7 +1017,7 @@ def test_ensure_cloud_connection_reuses_matching_runtime() -> None:
     assert CLOUD_CONNECTION_MARKER in fake.executed[0][1]
     output = "\n".join(lines)
     assert "Reusing Colab runtime runtimes/rt-1" in output
-    assert "Colab SSH tunnel ready: cloud.trycloudflare.com" in output
+    assert "Colab SSH ready (cloudflared): cloud.trycloudflare.com" in output
 
 
 def test_ensure_cloud_connection_creates_when_no_matching_runtime() -> None:
@@ -1094,3 +1094,49 @@ def test_cloud_bootstrap_returns_cloud_connection_type() -> None:
         spec=spec,
     )
     assert result.spec.variant == "VARIANT_GPU"
+
+
+def test_ensure_cloud_connection_tailscale_validation_and_bootstrap() -> None:
+    fake = FakeCloudClient(runtimes=[RuntimeInfo("runtimes/rt-ts", T4)])
+    with pytest.raises(ColabridgeError, match="Unsupported transport"):
+        ensure_cloud_connection(
+            fake,  # type: ignore[arg-type]
+            spec=T4,
+            transport="bogus",
+            emit=lambda line: None,
+        )
+    with pytest.raises(ColabridgeError, match="requires an auth key"):
+        ensure_cloud_connection(
+            fake,  # type: ignore[arg-type]
+            spec=T4,
+            transport="tailscale",
+            emit=lambda line: None,
+        )
+
+    ts_json = json.dumps(
+        {
+            "host": "100.64.0.42",
+            "user": "root",
+            "password": "ts-pw",
+            "ssh_port": 2223,
+            "transport": "tailscale",
+        }
+    )
+    fake_ts = FakeCloudClient(
+        runtimes=[RuntimeInfo("runtimes/rt-ts", T4)],
+        stdout=f"{CLOUD_CONNECTION_MARKER}{ts_json}",
+    )
+    lines: list[str] = []
+    result = ensure_cloud_connection(
+        fake_ts,  # type: ignore[arg-type]
+        spec=T4,
+        transport="tailscale",
+        tailscale_authkey="tskey-auth-test",
+        emit=lines.append,
+    )
+    assert result.connection.host == "100.64.0.42"
+    assert result.connection.transport == "tailscale"
+    assert result.connection.ssh_port == 2223
+    assert "tailscaled" in fake_ts.executed[0][1]
+    assert "--tun=userspace-networking" in fake_ts.executed[0][1]
+    assert "Colab SSH ready (tailscale): 100.64.0.42" in "\n".join(lines)

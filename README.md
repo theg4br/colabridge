@@ -247,6 +247,8 @@ provisioning (mutually exclusive with `--host`/`--password`).
 | `--restart` | off | Force restart even when the running server is reusable |
 | `--upgrade-vllm` | off | Upgrade vLLM before starting |
 | `--stop-on-exit` | off | Stop the remote vLLM server when `up` exits |
+| `--transport MODE` | `cloudflared` | SSH transport: `cloudflared` or `tailscale` (`COLABRIDGE_TRANSPORT`) |
+| `--tailscale-authkey KEY` | saved/env | Tailscale auth key for `--transport tailscale` (`COLABRIDGE_TAILSCALE_AUTHKEY`, saved mode `0600`) |
 | `--served-model-name NAME` | model ID | Optional served model name |
 | `--chat` / `--system TEXT` | off | Open the terminal chat UI after startup |
 

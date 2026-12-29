@@ -18,6 +18,7 @@ from .notebook_template import (
     CLOUD_CONNECTION_MARKER,
     DEFAULT_SSH_PORT,
     cloud_bootstrap_code,
+    tailscale_bootstrap_code,
 )
 
 API_BASE_URL = "https://colaboratory.googleapis.com"
@@ -679,13 +680,25 @@ def ensure_cloud_connection(
     spec: RuntimeSpec | None = None,
     accelerator: str | None = None,
     ssh_port: int = DEFAULT_SSH_PORT,
+    transport: str = "cloudflared",
+    tailscale_authkey: str | None = None,
     reuse: bool = True,
     emit: Emit = print,
     poll_interval: float = 2.0,
     timeout: float = 600.0,
     execute_timeout: float = 650.0,
 ) -> CloudConnection:
-    """Reuse/create a Colab GPU runtime and bootstrap SSH + cloudflared on it."""
+    """Reuse/create a Colab GPU runtime and bootstrap SSH transport on it."""
+    mode = transport.strip().lower()
+    if mode not in ("cloudflared", "tailscale"):
+        raise ColabridgeError(
+            f"Unsupported transport {transport!r}. Choose 'cloudflared' or 'tailscale'."
+        )
+    if mode == "tailscale" and not (tailscale_authkey and tailscale_authkey.strip()):
+        raise ColabridgeError(
+            "Tailscale transport requires an auth key. Pass --tailscale-authkey or set "
+            "COLABRIDGE_TAILSCALE_AUTHKEY."
+        )
     if spec is None:
         spec = resolve_runtime_spec(client.list_runtime_specs(), accelerator)
     emit(f"Colab runtime spec: {spec.describe()}")
@@ -704,13 +717,22 @@ def ensure_cloud_connection(
         )
         emit(f"Colab runtime ready: {runtime.name}")
 
-    emit("Bootstrapping SSH + cloudflared on the Colab runtime (can take a minute)...")
+    if mode == "tailscale":
+        assert tailscale_authkey is not None
+        node_name = runtime.name.rsplit("/", 1)[-1]
+        emit("Bootstrapping SSH + Tailscale on the Colab runtime (can take a minute)...")
+        bootstrap = tailscale_bootstrap_code(
+            tailscale_authkey.strip(), ssh_port=ssh_port, hostname=node_name
+        )
+    else:
+        emit("Bootstrapping SSH + cloudflared on the Colab runtime (can take a minute)...")
+        bootstrap = cloud_bootstrap_code(ssh_port)
     result = client.execute_python(
         runtime.name,
-        cloud_bootstrap_code(ssh_port),
+        bootstrap,
         emit=emit,
         timeout=execute_timeout,
     )
     connection = parse_bootstrap_output(str(result.get("stdout") or ""))
-    emit(f"Colab SSH tunnel ready: {connection.host}")
+    emit(f"Colab SSH ready ({mode}): {connection.host}")
     return CloudConnection(connection=connection, runtime=runtime, spec=runtime.spec)

@@ -106,7 +106,13 @@ twice.
 
 - `colabridge up --gpu <ACCELERATOR>` (env `COLABRIDGE_GPU`): provision/reuse the cloud
   runtime and bootstrap the tunnel, then run the normal `up` flow. Saves the resulting
-  profile (`mode: "cloud"`, `gpu`, `runtime`, host/password) in `connection.json`.
+  profile (`mode: "cloud"`, `gpu`, `runtime`, `transport`, `ssh_port`, host/password) in
+  `connection.json`.
+- `colabridge up --gpu <ACCELERATOR> --transport tailscale --tailscale-authkey <KEY>`
+  (env `COLABRIDGE_TRANSPORT=tailscale`, `COLABRIDGE_TAILSCALE_AUTHKEY`): boots userspace
+  `tailscaled` on the Colab runtime (auth key written temporarily with mode `0600` and
+  deleted after `tailscale up`) and connects directly over the private Tailscale IPv4
+  without `cloudflared`. Requires Tailscale installed and joined to the same tailnet locally.
 - `colabridge start --gpu <ACCELERATOR>` (and bare `colabridge` with `COLABRIDGE_GPU`):
   same provisioning, then the normal model/runtime wizard and chat.
 - Bare `colabridge` / `colabridge start` without flags asks how to connect:

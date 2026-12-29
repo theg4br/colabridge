@@ -647,6 +647,8 @@ def test_up_gpu_provisions_cloud_updates_profile_and_runs(
         "gpu": "T4",
         "runtime": "runtimes/rt-1",
         "preset": "qwen2.5-3b",
+        "transport": "cloudflared",
+        "ssh_port": 2223,
     }
 
 

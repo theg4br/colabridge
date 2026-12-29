@@ -233,3 +233,13 @@ def test_context_manager(fake_paramiko: type[FakeSSHClient]) -> None:
     with make_ssh():
         assert fake_paramiko.instances[-1].closed is False
     assert fake_paramiko.instances[-1].closed is True
+
+
+def test_connect_direct_without_cloudflared(fake_paramiko: type[FakeSSHClient]) -> None:
+    ssh = ParamikoSSH("100.64.0.10", "pw", None, port=2223)
+    ssh.connect()
+    client = fake_paramiko.instances[-1]
+    assert client.connect_kwargs["hostname"] == "100.64.0.10"
+    assert client.connect_kwargs["port"] == 2223
+    assert "sock" not in client.connect_kwargs
+    ssh.close()
