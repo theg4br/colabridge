@@ -400,6 +400,24 @@ def test_run_wizard_rejects_model_and_preset_together() -> None:
         )
 
 
+def test_run_wizard_requires_tty_when_using_real_prompter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class NotATty:
+        def isatty(self) -> bool:
+            return False
+
+    monkeypatch.setattr(wizard.sys, "stdin", NotATty())
+    monkeypatch.setattr(wizard.sys, "stdout", NotATty())
+    with pytest.raises(ColabridgeError, match="needs a terminal"):
+        wizard.run_wizard(
+            host="abc.trycloudflare.com",
+            password="pw",
+            emit=lambda line: None,
+            run_up_fn=FakeRunner(),
+        )
+
+
 def test_questionary_prompter_delegates_and_handles_cancel(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

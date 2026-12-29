@@ -10,7 +10,12 @@ from typer.testing import CliRunner
 from colabridge import __version__, cli
 from colabridge.config import PRESETS
 from colabridge.errors import ColabridgeError
-from colabridge.state import load_session, save_session
+from colabridge.state import (
+    clear_connection,
+    load_session,
+    save_connection,
+    save_session,
+)
 from helpers import FakeBackend
 
 runner = CliRunner()
@@ -190,7 +195,7 @@ def test_up_chat_option_runs_repl_after_ready(monkeypatch: pytest.MonkeyPatch) -
         ],
     )
     assert result.exit_code == 0, _out(result)
-    assert "Starting chat REPL" in result.output
+    assert "Starting chat." in result.output
     assert captured["chat"] == (
         "http://127.0.0.1:8000/v1",
         "key",
@@ -365,6 +370,150 @@ def test_logs_command(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     assert result2.exit_code == 0, _out(result2)
     assert "(no log output)" in result2.output
+
+
+def test_help_still_works_and_lists_commands() -> None:
+    result = runner.invoke(cli.app, ["--help"])
+    assert result.exit_code == 0, _out(result)
+    assert "Commands" in result.output
+    assert "start" in result.output
+    assert "up" in result.output
+
+
+def test_bare_invocation_runs_start_wizard(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, Any] = {}
+
+    def fake_wizard(**kwargs: Any) -> None:
+        captured.update(kwargs)
+        kwargs["emit"]("wizard output")
+
+    monkeypatch.setattr(cli, "run_wizard", fake_wizard)
+    result = runner.invoke(cli.app, [])
+    assert result.exit_code == 0, _out(result)
+    assert "wizard output" in result.output
+    assert captured["host"] is None
+    assert captured["password"] is None
+    assert captured["preset"] is None
+    assert captured["model"] is None
+    assert captured["cloudflared"] is None
+    assert callable(captured["emit"])
+
+
+def test_start_command_passes_options_to_wizard(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, Any] = {}
+
+    def fake_wizard(**kwargs: Any) -> None:
+        captured.update(kwargs)
+
+    monkeypatch.setattr(cli, "run_wizard", fake_wizard)
+    result = runner.invoke(
+        cli.app,
+        [
+            "start",
+            "--host",
+            "https://abc.trycloudflare.com",
+            "--password",
+            "pw",
+            "--preset",
+            "qwen2.5-3b",
+            "--model",
+            "org/model",
+            "--cloudflared",
+            "/bin/cf",
+        ],
+    )
+    assert result.exit_code == 0, _out(result)
+    assert captured["host"] == "https://abc.trycloudflare.com"
+    assert captured["password"] == "pw"
+    assert captured["preset"] == "qwen2.5-3b"
+    assert captured["model"] == "org/model"
+    assert captured["cloudflared"] == "/bin/cf"
+
+
+def test_start_command_uses_env_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, Any] = {}
+    monkeypatch.setattr(
+        cli, "run_wizard", lambda **kwargs: captured.update(kwargs)
+    )
+    monkeypatch.setenv("COLABRIDGE_HOST", "env.trycloudflare.com")
+    monkeypatch.setenv("COLABRIDGE_PASSWORD", "env-pw")
+    result = runner.invoke(cli.app, ["start"])
+    assert result.exit_code == 0, _out(result)
+    assert captured["host"] == "env.trycloudflare.com"
+    assert captured["password"] == "env-pw"
+
+
+def test_start_command_handles_domain_errors_and_interrupt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def failing(**kwargs: Any) -> None:
+        raise ColabridgeError("wizard boom")
+
+    monkeypatch.setattr(cli, "run_wizard", failing)
+    result = runner.invoke(cli.app, ["start"])
+    assert result.exit_code == 1
+    assert "Error: wizard boom" in _out(result)
+
+    def interrupted(**kwargs: Any) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli, "run_wizard", interrupted)
+    result2 = runner.invoke(cli.app, [])
+    assert result2.exit_code == 130
+    assert "Interrupted." in _out(result2)
+
+
+def test_resolve_credentials_falls_back_to_saved_connection() -> None:
+    save_connection(
+        {"host": "saved.trycloudflare.com", "password": "saved-pw", "preset": "qwen2.5-3b"}
+    )
+    assert cli.resolve_credentials(None, None) == ("saved.trycloudflare.com", "saved-pw")
+    assert cli.resolve_credentials("https://saved.trycloudflare.com", None) == (
+        "saved.trycloudflare.com",
+        "saved-pw",
+    )
+    with pytest.raises(ColabridgeError, match="Missing --password"):
+        cli.resolve_credentials("other.trycloudflare.com", None)
+    assert cli.resolve_credentials(None, "override-pw") == (
+        "saved.trycloudflare.com",
+        "override-pw",
+    )
+    clear_connection()
+    with pytest.raises(ColabridgeError, match="Missing --host"):
+        cli.resolve_credentials(None, None)
+
+
+def test_start_chat_uses_terminal_ui_when_tty(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, Any] = {}
+
+    class FakeStdin:
+        def isatty(self) -> bool:
+            return True
+
+    class FakeStdout:
+        def isatty(self) -> bool:
+            return True
+
+    def fake_terminal(base_url: str, api_key: str, model: str, **kwargs: Any) -> None:
+        captured["terminal"] = (base_url, api_key, model, kwargs)
+
+    def fake_repl(*args: Any, **kwargs: Any) -> None:
+        captured["repl"] = True
+
+    monkeypatch.setattr(cli.sys, "stdin", FakeStdin())
+    monkeypatch.setattr(cli.sys, "stdout", FakeStdout())
+    monkeypatch.setattr(cli, "run_terminal_chat", fake_terminal)
+    monkeypatch.setattr(cli, "run_repl", fake_repl)
+    session = {"local_port": 8000}
+    cli._start_chat("http://x/v1", "key", "model", system="sys", session=session)
+    assert captured == {
+        "terminal": (
+            "http://x/v1",
+            "key",
+            "model",
+            {"system": "sys", "session": session},
+        )
+    }
 
 
 def test_install_command_calls_install_only(monkeypatch: pytest.MonkeyPatch) -> None:

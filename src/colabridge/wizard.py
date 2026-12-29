@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import shlex
+import sys
 from dataclasses import dataclass
 from typing import Any, Callable, Protocol
 
@@ -459,7 +460,13 @@ def run_wizard(
     chat_launcher: Callable[[dict[str, Any]], None] | None = None,
 ) -> None:
     """Run the one-command interactive setup and chat experience."""
-    prompter = prompter or QuestionaryPrompter()
+    if prompter is None:
+        if not (sys.stdin.isatty() and sys.stdout.isatty()):
+            raise ColabridgeError(
+                "Interactive setup needs a terminal. Run 'colabridge' in a terminal, "
+                "or use 'colabridge up' for non-interactive use."
+            )
+        prompter = QuestionaryPrompter()
     chat_launcher = chat_launcher or _default_chat_launcher
     saved = load_connection() or {}
 
