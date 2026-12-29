@@ -7,6 +7,7 @@ import platform
 import re
 import shlex
 import shutil
+import subprocess
 from pathlib import Path
 
 import httpx
@@ -69,6 +70,39 @@ def find_cloudflared(explicit: str | Path | None = None) -> Path | None:
     return None
 
 
+def _download_with_curl(url: str, tmp: Path) -> bool:
+    """Download ``url`` into ``tmp`` using curl when available.
+
+    Returns True when curl succeeded, False when curl is not installed.
+    """
+    curl = shutil.which("curl")
+    if not curl:
+        return False
+    result = subprocess.run(
+        [
+            curl,
+            "-fL",
+            "--retry",
+            "3",
+            "--connect-timeout",
+            "15",
+            "--max-time",
+            "300",
+            "-sS",
+            "-o",
+            str(tmp),
+            url,
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        detail = result.stderr.strip() or result.stdout.strip() or f"exit {result.returncode}"
+        raise RuntimeError(f"curl failed ({detail})")
+    return True
+
+
 def download_cloudflared(
     destination: Path | None = None,
     *,
@@ -80,16 +114,27 @@ def download_cloudflared(
     url = CLOUDFLARED_DOWNLOAD_URL.format(arch=_platform_arch())
     tmp = dest.with_name(dest.name + ".download")
     try:
-        timeout = httpx.Timeout(30.0, read=300.0)
-        with httpx.Client(
-            follow_redirects=True, timeout=timeout, transport=transport
-        ) as client:
-            with client.stream("GET", url) as response:
-                response.raise_for_status()
-                with open(tmp, "wb") as handle:
-                    for chunk in response.iter_bytes():
-                        if chunk:
-                            handle.write(chunk)
+        used_curl = False
+        if transport is None:
+            used_curl = _download_with_curl(url, tmp)
+        if not used_curl:
+            timeout = httpx.Timeout(15.0, read=60.0)
+            for attempt in range(2):
+                try:
+                    with httpx.Client(
+                        follow_redirects=True, timeout=timeout, transport=transport
+                    ) as client:
+                        with client.stream("GET", url) as response:
+                            response.raise_for_status()
+                            with open(tmp, "wb") as handle:
+                                for chunk in response.iter_bytes(chunk_size=65536):
+                                    if chunk:
+                                        handle.write(chunk)
+                    break
+                except httpx.TimeoutException:
+                    tmp.unlink(missing_ok=True)
+                    if attempt == 1:
+                        raise
         if tmp.stat().st_size == 0:
             raise ColabridgeError("Downloaded cloudflared binary is empty")
         tmp.chmod(0o755)
