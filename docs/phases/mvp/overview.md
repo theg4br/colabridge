@@ -7,7 +7,7 @@ API) and consume that endpoint from their local machine over an SSH tunnel, usin
 
 1. A self-contained Colab notebook that boots SSH access, or
 2. A local Python CLI (`colabridge`) that connects over SSH, installs vLLM, starts/stops
-   models, forwards the API port to `localhost`, and offers a chat REPL.
+   models, forwards the API port to `localhost`, and offers an OpenCode-style chat terminal.
 
 ## Scope
 
@@ -18,9 +18,11 @@ API) and consume that endpoint from their local machine over an SSH tunnel, usin
 - Local CLI drives the Colab runtime over SSH (install, start, stop, status, logs).
 - Local port forwarding of the vLLM port over the SSH connection so other local apps can
   use `http://127.0.0.1:<local_port>/v1` with an API key.
-- Chat REPL over the forwarded endpoint (streaming SSE).
+- Chat REPL over the forwarded endpoint (streaming SSE), with an OpenCode-style terminal UI.
 - Curated presets for Colab-friendly HuggingFace models plus arbitrary `--model` IDs.
 - Notebook generator so the notebook can be pre-configured locally.
+- One-command interactive onboarding: connect (paste Connection JSON or reuse saved profile),
+  choose model and runtime, then start chatting.
 
 ## Non-goals (MVP)
 
@@ -62,9 +64,14 @@ API) and consume that endpoint from their local machine over an SSH tunnel, usin
   an SSH transport channel.
 - `colabridge.serve`: orchestration of the `up` flow (GPU check, install, reuse/restart,
   forwarding, health wait, cleanup).
-- `colabridge.chat`: OpenAI-compatible streaming client and chat REPL.
-- `colabridge.state`: session state file (`~/.config/colabridge/session.json`, mode 0600).
-- `colabridge.cli`: Typer-based CLI entry point (`colabridge`).
+- `colabridge.connection`: parser for pasted Connection JSON / `colabridge up` commands.
+- `colabridge.wizard`: one-command interactive onboarding (connection, model, runtime).
+- `colabridge.chat`: OpenAI-compatible streaming client and plain chat REPL fallback.
+- `colabridge.chat_ui`: prompt_toolkit/rich terminal chat UI (`/help`, `/reset`, `/status`).
+- `colabridge.state`: session and saved connection profiles
+  (`~/.config/colabridge/{session,connection}.json`, mode 0600).
+- `colabridge.cli`: Typer-based CLI entry point (`colabridge`; bare invocation runs the
+  wizard).
 
 ## Decisions
 
@@ -85,6 +92,9 @@ API) and consume that endpoint from their local machine over an SSH tunnel, usin
   without repeating connection flags. File permissions are 0600 and the password is only
   valid for the current ephemeral Colab session.
 - **Local cloudflared binary is auto-downloaded** into the user data dir if missing.
+- **Bare `colabridge` runs an interactive wizard** that accepts pasted notebook connection
+  JSON/commands, saves the last connection for reuse (0600), and opens the terminal chat UI
+  by default; `colabridge up` remains available for scripted/non-interactive use.
 
 ## Security notes
 
