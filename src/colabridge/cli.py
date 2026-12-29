@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import functools
+import os
 import shlex
 import sys
 from pathlib import Path
@@ -81,7 +82,10 @@ def _main_callback(
 ) -> None:
     """colabridge: Colab GPU models behind a local OpenAI-compatible endpoint."""
     if ctx.invoked_subcommand is None:
-        _run_start()
+        _run_start(
+            host=os.environ.get("COLABRIDGE_HOST"),
+            password=os.environ.get("COLABRIDGE_PASSWORD"),
+        )
 
 
 @handle_errors

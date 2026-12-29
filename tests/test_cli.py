@@ -443,6 +443,19 @@ def test_start_command_uses_env_credentials(monkeypatch: pytest.MonkeyPatch) -> 
     assert captured["password"] == "env-pw"
 
 
+def test_bare_command_uses_env_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, Any] = {}
+    monkeypatch.setattr(
+        cli, "run_wizard", lambda **kwargs: captured.update(kwargs)
+    )
+    monkeypatch.setenv("COLABRIDGE_HOST", "env.trycloudflare.com")
+    monkeypatch.setenv("COLABRIDGE_PASSWORD", "env-pw")
+    result = runner.invoke(cli.app, [])
+    assert result.exit_code == 0, _out(result)
+    assert captured["host"] == "env.trycloudflare.com"
+    assert captured["password"] == "env-pw"
+
+
 def test_start_command_handles_domain_errors_and_interrupt(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
