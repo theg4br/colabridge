@@ -345,6 +345,7 @@ def run_up(
             "served_model_name": served_name,
             "local_port": local_port,
             "remote_port": options.remote_port,
+            "gpu": gpu or None,
         }
         save_session(session)
 
