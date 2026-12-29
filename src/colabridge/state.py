@@ -10,6 +10,7 @@ from typing import Any
 from .config import get_config_dir
 
 SESSION_FILENAME = "session.json"
+CONNECTION_FILENAME = "connection.json"
 
 
 def session_path() -> Path:
@@ -17,9 +18,12 @@ def session_path() -> Path:
     return get_config_dir() / SESSION_FILENAME
 
 
-def save_session(data: dict[str, Any]) -> Path:
-    """Atomically write session state with owner-only permissions."""
-    path = session_path()
+def connection_path() -> Path:
+    """Path of the saved Colab connection profile."""
+    return get_config_dir() / CONNECTION_FILENAME
+
+
+def _write_private_json(path: Path, data: dict[str, Any]) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
         path.parent.chmod(0o700)
@@ -42,9 +46,7 @@ def save_session(data: dict[str, Any]) -> Path:
     return path
 
 
-def load_session() -> dict[str, Any] | None:
-    """Read session state, returning None when missing or invalid."""
-    path = session_path()
+def _read_json(path: Path) -> dict[str, Any] | None:
     try:
         raw = path.read_text(encoding="utf-8")
     except FileNotFoundError:
@@ -56,6 +58,36 @@ def load_session() -> dict[str, Any] | None:
     except json.JSONDecodeError:
         return None
     return data if isinstance(data, dict) else None
+
+
+def save_session(data: dict[str, Any]) -> Path:
+    """Atomically write session state with owner-only permissions."""
+    return _write_private_json(session_path(), data)
+
+
+def load_session() -> dict[str, Any] | None:
+    """Read session state, returning None when missing or invalid."""
+    return _read_json(session_path())
+
+
+def save_connection(data: dict[str, Any]) -> Path:
+    """Persist the last Colab connection profile with owner-only permissions."""
+    return _write_private_json(connection_path(), data)
+
+
+def load_connection() -> dict[str, Any] | None:
+    """Read the saved Colab connection profile, if any."""
+    return _read_json(connection_path())
+
+
+def clear_connection() -> bool:
+    """Delete the saved Colab connection profile."""
+    path = connection_path()
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        return False
+    return True
 
 
 def clear_session(expected_base_url: str | None = None) -> bool:

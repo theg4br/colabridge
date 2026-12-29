@@ -6,7 +6,16 @@ from pathlib import Path
 
 import pytest
 
-from colabridge.state import clear_session, load_session, save_session, session_path
+from colabridge.state import (
+    clear_connection,
+    clear_session,
+    connection_path,
+    load_connection,
+    load_session,
+    save_connection,
+    save_session,
+    session_path,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -62,3 +71,25 @@ def test_save_session_is_atomic_and_overwrites() -> None:
     save_session({"value": 2})
     assert load_session() == {"value": 2}
     assert os.listdir(session_path().parent) == ["session.json"]
+
+
+def test_connection_profile_roundtrip_and_permissions(isolated_config: Path) -> None:
+    assert connection_path() == isolated_config / "connection.json"
+    assert load_connection() is None
+    data = {"host": "abc.trycloudflare.com", "password": "pw", "preset": "qwen2.5-3b"}
+    path = save_connection(data)
+    assert path == connection_path()
+    assert load_connection() == data
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert stat.S_IMODE(isolated_config.stat().st_mode) == 0o700
+    assert clear_connection() is True
+    assert load_connection() is None
+    assert clear_connection() is False
+
+
+def test_load_connection_invalid_json_returns_none(isolated_config: Path) -> None:
+    isolated_config.mkdir(parents=True)
+    (isolated_config / "connection.json").write_text("{broken", encoding="utf-8")
+    assert load_connection() is None
+    (isolated_config / "connection.json").write_text('"not an object"', encoding="utf-8")
+    assert load_connection() is None
