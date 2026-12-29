@@ -26,3 +26,6 @@ colabridge.local.ipynb
 .DS_Store
 .idea/
 .vscode/
+
+# Local agent instructions
+AGENTS.md
