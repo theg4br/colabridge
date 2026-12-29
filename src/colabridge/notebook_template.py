@@ -12,7 +12,7 @@ from typing import Any
 CONFIG_START = "# >>> colabridge config"
 CONFIG_END = "# <<< colabridge config"
 CLOUD_CONNECTION_MARKER = "COLABRIDGE_CONNECTION_JSON="
-DEFAULT_SSH_PORT = 2222
+DEFAULT_SSH_PORT = 2223
 
 INTRO_MD = """# Colabridge: Colab GPU access from your local machine
 
@@ -328,6 +328,11 @@ def cloud_bootstrap_code(ssh_port: int | None = None) -> str:
         f"SSH_PORT = {port_value}",
         "SSH_PASSWORD = secrets.token_urlsafe(16)",
         "ensure_openssh()",
+        "stop_pid_file(WORK_DIR / 'sshd.pid')",
+        "if _port_in_use(SSH_PORT):",
+        "    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as _sock:",
+        "        _sock.bind(('127.0.0.1', 0))",
+        "        SSH_PORT = _sock.getsockname()[1]",
         "start_sshd(SSH_PORT, SSH_PASSWORD)",
         "host = start_tunnel(SSH_PORT)",
         "connection = {",

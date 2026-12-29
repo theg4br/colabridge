@@ -59,7 +59,7 @@ def test_config_cell_has_markers_and_defaults() -> None:
     namespace: dict = {}
     exec(source, namespace)
     assert namespace["SSH_PASSWORD"] == ""
-    assert namespace["SSH_PORT"] == 2222
+    assert namespace["SSH_PORT"] == 2223
 
 
 def test_config_injection_handles_quotes() -> None:
@@ -236,3 +236,12 @@ def test_notebook_prints_local_up_command_and_connection_json() -> None:
     assert "ssh://localhost:{int(ssh_port)}" in all_code
     assert "print(json.dumps(connection))" in all_code
     assert "run `colabridge` and paste that JSON" in all_code
+
+
+def test_cloud_bootstrap_code_picks_free_port_when_busy() -> None:
+    from colabridge.notebook_template import cloud_bootstrap_code
+
+    code = cloud_bootstrap_code(ssh_port=2222)
+    assert "if _port_in_use(SSH_PORT):" in code
+    assert "_sock.bind(('127.0.0.1', 0))" in code
+    compile(code, "<cloud_bootstrap>", "exec")
