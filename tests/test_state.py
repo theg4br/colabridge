@@ -8,11 +8,19 @@ import pytest
 
 from colabridge.state import (
     clear_connection,
+    clear_oauth_client,
+    clear_oauth_token,
     clear_session,
     connection_path,
     load_connection,
+    load_oauth_client,
+    load_oauth_token,
     load_session,
+    oauth_client_path,
+    oauth_token_path,
     save_connection,
+    save_oauth_client,
+    save_oauth_token,
     save_session,
     session_path,
 )
@@ -93,3 +101,46 @@ def test_load_connection_invalid_json_returns_none(isolated_config: Path) -> Non
     assert load_connection() is None
     (isolated_config / "connection.json").write_text('"not an object"', encoding="utf-8")
     assert load_connection() is None
+
+
+def test_oauth_state_roundtrip_and_permissions(isolated_config: Path) -> None:
+    assert oauth_client_path() == isolated_config / "oauth_client.json"
+    assert oauth_token_path() == isolated_config / "oauth_token.json"
+    assert load_oauth_client() is None
+    assert load_oauth_token() is None
+
+    client_path = save_oauth_client(
+        {"client_id": "cid", "client_secret": "secret", "project_id": "proj"}
+    )
+    token_path = save_oauth_token(
+        {"access_token": "tok", "refresh_token": "ref", "expires_at": 123}
+    )
+    assert load_oauth_client() == {
+        "client_id": "cid",
+        "client_secret": "secret",
+        "project_id": "proj",
+    }
+    assert load_oauth_token() == {
+        "access_token": "tok",
+        "refresh_token": "ref",
+        "expires_at": 123,
+    }
+    assert stat.S_IMODE(client_path.stat().st_mode) == 0o600
+    assert stat.S_IMODE(token_path.stat().st_mode) == 0o600
+    assert stat.S_IMODE(isolated_config.stat().st_mode) == 0o700
+
+    assert clear_oauth_token() is True
+    assert clear_oauth_token() is False
+    assert load_oauth_token() is None
+    assert load_oauth_client() is not None
+    assert clear_oauth_client() is True
+    assert clear_oauth_client() is False
+    assert load_oauth_client() is None
+
+
+def test_load_oauth_files_invalid_returns_none(isolated_config: Path) -> None:
+    isolated_config.mkdir(parents=True)
+    (isolated_config / "oauth_client.json").write_text("{bad", encoding="utf-8")
+    (isolated_config / "oauth_token.json").write_text("[]", encoding="utf-8")
+    assert load_oauth_client() is None
+    assert load_oauth_token() is None
