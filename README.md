@@ -215,6 +215,7 @@ client honors proxy environment variables, add `127.0.0.1` to `NO_PROXY`.
 | `colabridge logs [-n N]` | Show the tail of the remote vLLM log (`/content/colabridge/vllm.log`) |
 | `colabridge chat [--prompt TEXT] [--system TEXT]` | Terminal chat UI (or one-shot prompt) against the forwarded endpoint |
 | `colabridge env` | Print `export` lines for `OPENAI_BASE_URL`, `OPENAI_API_KEY`, `COLABRIDGE_MODEL` |
+| `colabridge doctor [--fix] [--live] [--json] [--cloudflared PATH]` | Check local environment, permissions, cloudflared, and Colab API setup |
 | `colabridge presets` | List curated model presets |
 | `colabridge --version` | Print the version |
 
@@ -419,7 +420,8 @@ More detail: [`docs/phases/mvp/overview.md`](docs/phases/mvp/overview.md) and
 ```bash
 uv venv --python 3.12
 uv pip install --python .venv/bin/python -e ".[dev]"
-.venv/bin/pytest
+ruff check src tests
+.venv/bin/pytest --cov=colabridge --cov-report=term-missing
 ```
 
 The committed notebook is generated from `src/colabridge/notebook_template.py`; after
