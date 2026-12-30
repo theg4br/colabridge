@@ -397,6 +397,15 @@ def up(
         envvar="COLABRIDGE_TAILSCALE_AUTHKEY",
         help="Tailscale auth key for --transport tailscale (saved with mode 0600).",
     ),
+    hf_cache_dir: Optional[str] = typer.Option(
+        None,
+        "--hf-cache-dir",
+        envvar="COLABRIDGE_HF_CACHE_DIR",
+        help=(
+            "Remote HuggingFace/vLLM cache directory (default: auto-use "
+            "/content/drive/MyDrive/colabridge/cache when Google Drive is mounted)."
+        ),
+    ),
 ) -> None:
     """Connect to Colab, install vLLM if needed, start a model, and forward the API."""
     mode = transport.strip().lower()
@@ -461,6 +470,7 @@ def up(
         cloudflared=cloudflared,
         ssh_port=resolved_ssh_port,
         transport=mode,
+        hf_cache_dir=hf_cache_dir,
     )
     on_ready: Optional[Callable[[dict[str, Any]], None]] = None
     if chat:

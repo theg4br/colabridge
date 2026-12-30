@@ -253,6 +253,7 @@ provisioning (mutually exclusive with `--host`/`--password`).
 | `--stop-on-exit` | off | Stop the remote vLLM server when `up` exits |
 | `--transport MODE` | `cloudflared` | SSH transport: `cloudflared` or `tailscale` (`COLABRIDGE_TRANSPORT`) |
 | `--tailscale-authkey KEY` | saved/env | Tailscale auth key for `--transport tailscale` (`COLABRIDGE_TAILSCALE_AUTHKEY`, saved mode `0600`) |
+| `--hf-cache-dir PATH` | auto Drive | Remote HuggingFace/vLLM cache dir (`COLABRIDGE_HF_CACHE_DIR`; auto-uses Drive when mounted) |
 | `--served-model-name NAME` | model ID | Optional served model name |
 | `--chat` / `--system TEXT` | off | Open the terminal chat UI after startup |
 

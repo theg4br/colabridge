@@ -9,6 +9,8 @@ from dataclasses import dataclass, field
 
 from .config import DEFAULT_REMOTE_DIR
 
+DRIVE_CACHE_ROOT = "/content/drive/MyDrive/colabridge/cache"
+
 PATH_EXPORT = (
     'export PATH="/usr/local/bin:/usr/bin:/bin:${HOME:-/root}/.local/bin:${PATH:-}"'
 )
@@ -28,6 +30,7 @@ class ServerSpec:
     hf_token: str | None = None
     served_model_name: str | None = None
     remote_dir: str = DEFAULT_REMOTE_DIR
+    hf_cache_dir: str | None = None
 
     @property
     def served_name(self) -> str:
@@ -137,12 +140,36 @@ def start_server_command(spec: ServerSpec) -> str:
         PATH_EXPORT,
         f"mkdir -p {workdir}",
         f"cd {workdir}",
-        f"{env_prefix}nohup vllm {args} > vllm.log 2>&1 < /dev/null &",
-        'pid=$!',
-        'echo "$pid" > vllm.pid',
-        f"printf '%s' {shlex.quote(_b64(_metadata_json(spec)))} | base64 -d > server.json",
-        'echo "VLLM_PID=$pid"',
     ]
+    if spec.hf_cache_dir:
+        cache_q = shlex.quote(spec.hf_cache_dir)
+        lines.extend(
+            [
+                f"mkdir -p {cache_q}/hf {cache_q}/vllm",
+                f"export HF_HOME={cache_q}/hf",
+                f"export VLLM_CACHE_ROOT={cache_q}/vllm",
+            ]
+        )
+    else:
+        drive_q = shlex.quote(DRIVE_CACHE_ROOT)
+        lines.extend(
+            [
+                'if [ -d "/content/drive/MyDrive" ]; then',
+                f"  mkdir -p {drive_q}/hf {drive_q}/vllm",
+                f"  export HF_HOME={drive_q}/hf",
+                f"  export VLLM_CACHE_ROOT={drive_q}/vllm",
+                "fi",
+            ]
+        )
+    lines.extend(
+        [
+            f"{env_prefix}nohup vllm {args} > vllm.log 2>&1 < /dev/null &",
+            'pid=$!',
+            'echo "$pid" > vllm.pid',
+            f"printf '%s' {shlex.quote(_b64(_metadata_json(spec)))} | base64 -d > server.json",
+            'echo "VLLM_PID=$pid"',
+        ]
+    )
     return "\n".join(lines)
 
 
