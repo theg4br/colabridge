@@ -120,7 +120,7 @@ def gpu_info_command() -> str:
 def check_vllm_command() -> str:
     return (
         f"{PATH_EXPORT}; "
-        'python3 -c "import vllm; print(vllm.__version__)" 2>/dev/null'
+        'python3 -c "import vllm, vllm._C; print(vllm.__version__)" 2>/dev/null'
     )
 
 
