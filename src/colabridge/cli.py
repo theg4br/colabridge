@@ -117,19 +117,25 @@ def _main_callback(
         env_password = os.environ.get("COLABRIDGE_PASSWORD")
         env_gpu = os.environ.get("COLABRIDGE_GPU")
         if not (env_host or env_password or env_gpu):
-            active = load_session()
-            if (
-                active
-                and active.get("base_url")
-                and active.get("api_key")
-                and sys.stdin.isatty()
-                and sys.stdout.isatty()
-            ):
-                _start_chat(
-                    str(active["base_url"]),
-                    str(active["api_key"]),
-                    str(active.get("served_model_name") or active.get("model") or ""),
-                    session=active,
+            if sys.stdin.isatty() and sys.stdout.isatty():
+                active = load_session()
+                if active and active.get("base_url") and active.get("api_key"):
+                    _start_chat(
+                        str(active["base_url"]),
+                        str(active["api_key"]),
+                        str(
+                            active.get("served_model_name")
+                            or active.get("model")
+                            or ""
+                        ),
+                        session=active,
+                    )
+                    return
+                run_terminal_chat(
+                    "",
+                    "",
+                    "not connected",
+                    on_connect=lambda: _run_start(),
                 )
                 return
         _run_start(

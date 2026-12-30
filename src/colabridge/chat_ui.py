@@ -29,6 +29,7 @@ VALID_MODES = ("ask", "auto", "chat")
 
 COMMANDS = (
     "/help",
+    "/connect",
     "/mode",
     "/tools",
     "/cwd",
@@ -42,6 +43,7 @@ COMMANDS = (
 
 HELP_LINES = [
     ("/help", "Show this help"),
+    ("/connect", "Connect to a Colab GPU model (wizard / active session)"),
     ("/mode [ask|auto|chat]", "Switch mode (ask=confirm writes, auto=run all, chat=no tools)"),
     ("/tools", "List available workspace tools & active engine"),
     ("/cwd [path]", "Show or change the workspace directory"),
@@ -109,14 +111,15 @@ def _build_prompt_session(
         tool_count = len(DEFAULT_TOOLS) if mode != "chat" else 0
         parts: list[tuple[str, str]] = [
             ("class:toolbar-brand", " COLABRIDGE "),
-            ("class:toolbar-model", f" {model} "),
+            ("class:toolbar-model", f" {model if base_url else 'offline'} "),
             ("class:bottom-toolbar", "│"),
             ("class:toolbar-mode", f" {mode} "),
             ("class:bottom-toolbar", f"│ {tool_count} tools · {engine} "),
         ]
         if cwd_name:
             parts.append(("class:bottom-toolbar", f"│ {cwd_name} "))
-        parts.append(("class:bottom-toolbar", "│ /help "))
+        hint = "/connect" if not base_url else "/help"
+        parts.append(("class:bottom-toolbar", f"│ {hint} "))
         return parts
 
     return PromptSession(
@@ -144,8 +147,13 @@ def print_banner(
     engine = active_backend()
     header = Text(_WORDMARK, style="bold #f59e0b")
     meta = [
-        f"[bold #f59e0b]Model[/bold #f59e0b]     {escape(model)}",
-        f"[bold #f59e0b]Endpoint[/bold #f59e0b]  {escape(base_url)}",
+        f"[bold #f59e0b]Model[/bold #f59e0b]     {escape(model if base_url else 'not connected')}",
+        (
+            f"[bold #f59e0b]Endpoint[/bold #f59e0b]  {escape(base_url)}"
+            if base_url
+            else "[bold #f59e0b]Status[/bold #f59e0b]    "
+            "[#f59e0b]offline[/#f59e0b] · run /connect or 'colabridge up'"
+        ),
     ]
     if session:
         ports = []
@@ -413,6 +421,16 @@ def _handle_command(
     if command == "/help":
         _print_help(console)
         return False
+    if command == "/connect":
+        callback = state.get("on_connect")
+        if callable(callback):
+            callback()
+            return True
+        console.print(
+            "[#f59e0b]Connect with:[/#f59e0b] colabridge up --gpu T4 --transport tailscale "
+            "--preset qwen2.5-3b --chat"
+        )
+        return False
     if command == "/tools":
         _print_tools(console)
         return False
@@ -515,6 +533,7 @@ def run_terminal_chat(
     workspace: Path | None = None,
     approve_fn: Callable[[ToolCall, ToolSpec], str] | None = None,
     registry: dict[str, ToolSpec] = TOOL_MAP,
+    on_connect: Callable[[], None] | None = None,
 ) -> None:
     """Run the interactive colabridge terminal agent UI until the user exits."""
     if mode not in VALID_MODES:
@@ -523,7 +542,11 @@ def run_terminal_chat(
     http = client or create_http_client()
     console = console or Console()
     context = WorkspaceContext(workspace or Path.cwd())
-    state: dict[str, Any] = {"mode": mode, "context": context}
+    state: dict[str, Any] = {
+        "mode": mode,
+        "context": context,
+        "on_connect": on_connect,
+    }
     messages: list[dict[str, Any]] = _initial_messages(mode, context, system)
 
     print_banner(
@@ -564,6 +587,14 @@ def run_terminal_chat(
                     state=state,
                 ):
                     break
+                continue
+
+            if not base_url:
+                console.print(
+                    "[#f59e0b]Not connected to a Colab model yet.[/#f59e0b] "
+                    "Type [bold]/connect[/bold] to connect a GPU, or use "
+                    "/tools, /status, /cwd."
+                )
                 continue
 
             snapshot_len = len(messages)
