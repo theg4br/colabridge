@@ -11,8 +11,8 @@ from typing import Any
 
 import httpx
 
+from ..core.errors import ColabridgeError
 from .chat import _extract_error_message
-from .errors import ColabridgeError
 from .sessions import load_workspace_context
 from .tools import (
     DEFAULT_TOOLS,

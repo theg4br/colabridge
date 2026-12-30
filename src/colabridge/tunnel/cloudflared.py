@@ -12,8 +12,8 @@ from pathlib import Path
 
 import httpx
 
-from .config import get_data_dir
-from .errors import ColabridgeError
+from ..core.config import get_data_dir
+from ..core.errors import ColabridgeError
 
 HOSTNAME_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$")
 CLOUDFLARED_DOWNLOAD_URL = (

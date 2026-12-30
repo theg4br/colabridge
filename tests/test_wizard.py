@@ -7,13 +7,13 @@ from typing import Any
 
 import pytest
 
-from colabridge import wizard
-from colabridge.colab_cloud import CloudConnection, RuntimeInfo, RuntimeSpec
-from colabridge.config import PRESETS
-from colabridge.connection import ParsedConnection
-from colabridge.errors import ColabridgeError
-from colabridge.google_auth import load_oauth_client_config, save_oauth_client_config
-from colabridge.state import load_connection, save_connection
+from colabridge.auth.google_auth import load_oauth_client_config, save_oauth_client_config
+from colabridge.cloud.colab_cloud import CloudConnection, RuntimeInfo, RuntimeSpec
+from colabridge.cloud.connection import ParsedConnection
+from colabridge.core.config import PRESETS
+from colabridge.core.errors import ColabridgeError
+from colabridge.core.state import load_connection, save_connection
+from colabridge.ui import wizard
 
 
 @pytest.fixture(autouse=True)

@@ -8,7 +8,7 @@ from typing import Any, Callable, Iterator
 
 import httpx
 
-from .errors import ColabridgeError
+from ..core.errors import ColabridgeError
 
 CHAT_TIMEOUT = httpx.Timeout(connect=10.0, read=600.0, write=30.0, pool=10.0)
 EmitFn = Callable[..., None]
@@ -234,7 +234,7 @@ def run_chat(
     if interactive is None:
         interactive = sys.stdin.isatty() and sys.stdout.isatty()
     if interactive:
-        from .chat_ui import run_terminal_chat
+        from ..ui.chat_ui import run_terminal_chat
 
         run_terminal_chat(
             base_url,

@@ -6,8 +6,8 @@ import json
 import shlex
 from dataclasses import dataclass, replace
 
-from .cloudflared import normalize_tunnel_host
-from .errors import ColabridgeError
+from ..core.errors import ColabridgeError
+from ..tunnel.cloudflared import normalize_tunnel_host
 
 
 @dataclass(frozen=True)

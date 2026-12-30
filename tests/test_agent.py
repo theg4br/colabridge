@@ -6,14 +6,14 @@ from typing import Any
 
 import httpx
 
-from colabridge.agent import (
+from colabridge.harness.agent import (
     build_agent_system_prompt,
     complete_with_tools,
     parse_text_tool_calls,
     run_agent_turn,
     strip_text_tool_calls,
 )
-from colabridge.tools import WorkspaceContext
+from colabridge.harness.tools import WorkspaceContext
 
 
 def _sse(events: list[dict[str, Any]]) -> httpx.Response:

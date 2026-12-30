@@ -31,6 +31,7 @@ class Preset:
     max_model_len: int
     gpu: str
     notes: str
+    vram_gb: int = 12
 
 
 PRESETS: dict[str, Preset] = {
@@ -40,6 +41,7 @@ PRESETS: dict[str, Preset] = {
         max_model_len=4096,
         gpu="T4 16GB",
         notes="Smallest option, fast to download and start",
+        vram_gb=5,
     ),
     "qwen2.5-1.5b": Preset(
         name="qwen2.5-1.5b",
@@ -47,6 +49,7 @@ PRESETS: dict[str, Preset] = {
         max_model_len=8192,
         gpu="T4 16GB",
         notes="Fast general chat model",
+        vram_gb=6,
     ),
     "qwen2.5-3b": Preset(
         name="qwen2.5-3b",
@@ -54,6 +57,7 @@ PRESETS: dict[str, Preset] = {
         max_model_len=8192,
         gpu="T4 16GB",
         notes="Recommended default for free Colab T4",
+        vram_gb=9,
     ),
     "deepseek-r1-1.5b": Preset(
         name="deepseek-r1-1.5b",
@@ -61,6 +65,7 @@ PRESETS: dict[str, Preset] = {
         max_model_len=8192,
         gpu="T4 16GB",
         notes="Small reasoning model",
+        vram_gb=6,
     ),
     "qwen2.5-7b": Preset(
         name="qwen2.5-7b",
@@ -68,8 +73,14 @@ PRESETS: dict[str, Preset] = {
         max_model_len=8192,
         gpu="L4 24GB / A100",
         notes="Needs at least 24GB VRAM (Colab Pro)",
+        vram_gb=20,
     ),
 }
+
+
+def preset_fits_gpu(preset: Preset, available_vram_gb: float = 15.0) -> bool:
+    """Return True when ``preset`` fits comfortably inside ``available_vram_gb``."""
+    return preset.vram_gb <= available_vram_gb
 DEFAULT_PRESET = "qwen2.5-3b"
 
 

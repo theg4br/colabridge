@@ -10,8 +10,9 @@ import pytest
 from helpers import FakeOpenAIServer
 from rich.console import Console
 
-from colabridge import chat, chat_ui
-from colabridge.errors import ColabridgeError
+from colabridge.core.errors import ColabridgeError
+from colabridge.harness import chat
+from colabridge.ui import chat_ui
 
 
 class FakePromptSession:

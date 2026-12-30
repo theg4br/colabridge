@@ -361,4 +361,47 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn git_tools_and_context_scan_work() {
+        let dir = temp_workspace("git_ctx");
+        fs::write(dir.join("README.md"), "# Demo\nHello colabridge\n").unwrap();
+        let ws = Workspace::new(&dir).unwrap();
+
+        let tok = execute_tool(
+            &ws,
+            "estimate_tokens",
+            &json::parse(r#"{"text":"abcdefgh"}"#).unwrap(),
+        );
+        assert!(tok.ok);
+        assert_eq!(tok.output, "2");
+
+        let ctx = execute_tool(&ws, "context_scan", &json::parse("{}").unwrap());
+        assert!(ctx.ok);
+        assert!(ctx.output.contains("# README.md"));
+        assert!(ctx.output.contains("Hello colabridge"));
+        assert!(ctx.summary.contains("README.md"));
+
+        let init = execute_tool(
+            &ws,
+            "run_command",
+            &json::parse(r#"{"command":"git init -q"}"#).unwrap(),
+        );
+        assert!(init.ok);
+        let st = execute_tool(&ws, "git_status", &json::parse("{}").unwrap());
+        assert!(st.ok);
+        assert!(st.output.contains("README.md"));
+
+        let bad_diff = execute_tool(
+            &ws,
+            "git_diff",
+            &json::parse(r#"{"path":"../outside"}"#).unwrap(),
+        );
+        assert!(!bad_diff.ok);
+
+        let diff = execute_tool(&ws, "git_diff", &json::parse("{}").unwrap());
+        assert!(diff.ok);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

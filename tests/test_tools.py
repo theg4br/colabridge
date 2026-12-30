@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from colabridge.tools import (
+from colabridge.harness.tools import (
     DEFAULT_TOOLS,
     WorkspaceContext,
     execute_tool,
@@ -141,7 +141,7 @@ def test_run_command_and_unknown_tool(tmp_path: Path) -> None:
 
 
 def test_python_fallback_and_rust_bridge(tmp_path: Path) -> None:
-    from colabridge.tools import active_backend, find_rust_agent_bin
+    from colabridge.harness.tools import active_backend, find_rust_agent_bin
 
     (tmp_path / "x.py").write_text("val = 42\n", encoding="utf-8")
     ctx = WorkspaceContext(tmp_path)
@@ -167,7 +167,7 @@ def test_python_fallback_and_rust_bridge(tmp_path: Path) -> None:
 
 
 def test_rust_daemon_reuses_process_and_reports_timing(tmp_path: Path) -> None:
-    from colabridge.tools import close_rust_daemon, find_rust_agent_bin
+    from colabridge.harness.tools import close_rust_daemon, find_rust_agent_bin
 
     if find_rust_agent_bin() is None:
         pytest.skip("Rust binary not built")
@@ -185,7 +185,7 @@ def test_rust_daemon_reuses_process_and_reports_timing(tmp_path: Path) -> None:
 
 
 def test_rust_daemon_recovers_after_crash_and_handles_worst_cases(tmp_path: Path) -> None:
-    from colabridge import tools as tools_mod
+    from colabridge.harness import tools as tools_mod
 
     binary = tools_mod.find_rust_agent_bin()
     if binary is None:
@@ -222,3 +222,21 @@ def test_rust_daemon_recovers_after_crash_and_handles_worst_cases(tmp_path: Path
     finally:
         tools_mod.close_rust_daemon()
         outside.unlink(missing_ok=True)
+
+
+def test_git_status_and_diff_tools_python_fallback(tmp_path: Path) -> None:
+    import subprocess
+
+    subprocess.run(["git", "init", "-q"], cwd=str(tmp_path), check=True)
+    (tmp_path / "hello.txt").write_text("hi\n", encoding="utf-8")
+    ctx = WorkspaceContext(tmp_path)
+
+    status_res = execute_tool("git_status", {}, ctx, use_rust=False)
+    assert status_res.ok is True
+    assert "hello.txt" in status_res.output
+
+    diff_res = execute_tool("git_diff", {}, ctx, use_rust=False)
+    assert diff_res.ok is True
+
+    bad_diff = execute_tool("git_diff", {"path": "../outside.txt"}, ctx, use_rust=False)
+    assert bad_diff.ok is False

@@ -14,9 +14,8 @@ from urllib.parse import parse_qs, urlencode, urlparse
 import httpx
 import pytest
 
-from colabridge import google_auth
-from colabridge.errors import ColabridgeError
-from colabridge.google_auth import (
+from colabridge.auth import google_auth
+from colabridge.auth.google_auth import (
     ENV_CLIENT_ID,
     ENV_CLIENT_SECRET,
     ENV_PROJECT_ID,
@@ -36,7 +35,8 @@ from colabridge.google_auth import (
     save_oauth_client_config,
     token_expired,
 )
-from colabridge.state import (
+from colabridge.core.errors import ColabridgeError
+from colabridge.core.state import (
     clear_oauth_token,
     load_oauth_client,
     load_oauth_token,

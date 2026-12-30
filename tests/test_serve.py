@@ -9,9 +9,10 @@ import httpx
 import pytest
 from helpers import FakeBackend, FakeOpenAIServer
 
-from colabridge.errors import ColabridgeError
-from colabridge.remote import parse_server_metadata
-from colabridge.serve import (
+from colabridge.cloud.remote import parse_server_metadata
+from colabridge.core.errors import ColabridgeError
+from colabridge.core.state import load_session
+from colabridge.tunnel.serve import (
     UpOptions,
     get_status,
     install_only,
@@ -19,8 +20,7 @@ from colabridge.serve import (
     stop_remote_server,
     wait_for_health,
 )
-from colabridge.serve import run_up as serve_run_up
-from colabridge.state import load_session
+from colabridge.tunnel.serve import run_up as serve_run_up
 
 
 @pytest.fixture(autouse=True)

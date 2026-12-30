@@ -4,8 +4,8 @@ import json
 
 import pytest
 
-from colabridge.connection import parse_connection_text
-from colabridge.errors import ColabridgeError
+from colabridge.cloud.connection import parse_connection_text
+from colabridge.core.errors import ColabridgeError
 
 
 def test_parse_connection_json() -> None:

@@ -305,6 +305,10 @@ pub fn execute_tool(ws: &Workspace, name: &str, args: &Json) -> ToolResult {
         "glob_files" => tool_glob_files(ws, args),
         "search_text" => tool_search_text(ws, args),
         "run_command" => tool_run_command(ws, args),
+        "git_status" => tool_git_status(ws),
+        "git_diff" => tool_git_diff(ws, args),
+        "context_scan" => tool_context_scan(ws, args),
+        "estimate_tokens" => tool_estimate_tokens(args),
         other => ToolResult::err(format!("Unknown tool: {other}"), "unknown tool"),
     }
 }
@@ -709,4 +713,142 @@ fn tool_run_command(ws: &Workspace, args: &Json) -> ToolResult {
     } else {
         ToolResult::err(output, format!("exit {code}"))
     }
+}
+
+fn run_git(ws: &Workspace, git_args: &[&str], timeout_secs: f64) -> Result<(i32, String), String> {
+    let mut child = Command::new("git")
+        .args(git_args)
+        .current_dir(&ws.root)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Could not run git: {e}"))?;
+    let deadline = Instant::now() + Duration::from_secs_f64(timeout_secs);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!("git timed out after {:.0}s.", timeout_secs));
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) => return Err(format!("git wait error: {e}")),
+        }
+    }
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("git output error: {e}"))?;
+    let code = out.status.code().unwrap_or(-1);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let mut parts = Vec::new();
+    if !stdout.is_empty() {
+        parts.push(stdout.trim_end_matches('\n').to_string());
+    }
+    if !stderr.is_empty() {
+        parts.push(format!("[stderr]\n{}", stderr.trim_end_matches('\n')));
+    }
+    Ok((code, parts.join("\n")))
+}
+
+fn tool_git_status(ws: &Workspace) -> ToolResult {
+    match run_git(ws, &["status", "--short", "--branch"], 15.0) {
+        Ok((0, body)) => {
+            let text = if body.is_empty() {
+                "(clean working tree)".to_string()
+            } else {
+                truncate(&body, MAX_OUTPUT_CHARS)
+            };
+            ToolResult::ok(text, "git status")
+        }
+        Ok((code, body)) => ToolResult::err(truncate(&body, MAX_OUTPUT_CHARS), format!("git exit {code}")),
+        Err(e) => ToolResult::err(e, "git error"),
+    }
+}
+
+fn tool_git_diff(ws: &Workspace, args: &Json) -> ToolResult {
+    let staged = args.get("staged").and_then(Json::as_bool).unwrap_or(false);
+    let stat_only = args.get("stat").and_then(Json::as_bool).unwrap_or(false);
+    let mut git_args: Vec<String> = vec!["diff".to_string()];
+    if staged {
+        git_args.push("--staged".to_string());
+    }
+    if stat_only {
+        git_args.push("--stat".to_string());
+    }
+    if let Some(raw_path) = args.get("path").and_then(Json::as_str) {
+        let trimmed = raw_path.trim();
+        if !trimmed.is_empty() {
+            let resolved = match ws.resolve_path(trimmed) {
+                Ok(p) => p,
+                Err(e) => return ToolResult::err(e, "invalid path"),
+            };
+            git_args.push("--".to_string());
+            git_args.push(ws.display_path(&resolved));
+        }
+    }
+    let refs: Vec<&str> = git_args.iter().map(String::as_str).collect();
+    match run_git(ws, &refs, 20.0) {
+        Ok((0, body)) => {
+            let text = if body.is_empty() {
+                "(no diff)".to_string()
+            } else {
+                truncate(&body, MAX_OUTPUT_CHARS)
+            };
+            let summary = if staged { "git diff --staged" } else { "git diff" };
+            ToolResult::ok(text, summary)
+        }
+        Ok((code, body)) => ToolResult::err(truncate(&body, MAX_OUTPUT_CHARS), format!("git exit {code}")),
+        Err(e) => ToolResult::err(e, "git error"),
+    }
+}
+
+fn tool_estimate_tokens(args: &Json) -> ToolResult {
+    let text = args.get("text").and_then(Json::as_str).unwrap_or("");
+    let chars = text.chars().count();
+    let tokens = (chars + 3) / 4;
+    ToolResult::ok(tokens.to_string(), format!("{tokens} tok"))
+}
+
+fn tool_context_scan(ws: &Workspace, args: &Json) -> ToolResult {
+    let max_chars = args
+        .get("max_chars")
+        .and_then(Json::as_f64)
+        .map(|v| v.max(256.0) as usize)
+        .unwrap_or(6_000);
+    let candidates = ["AGENTS.md", "COLABRIDGE.md", "README.md"];
+    let mut blocks = Vec::new();
+    let mut names = Vec::new();
+    let mut total_chars = 0usize;
+    for name in candidates {
+        let candidate = ws.root.join(name);
+        if !candidate.is_file() {
+            continue;
+        }
+        let Ok(bytes) = fs::read(&candidate) else {
+            continue;
+        };
+        if bytes.iter().take(4096).any(|&b| b == 0) {
+            continue;
+        }
+        let content = String::from_utf8_lossy(&bytes);
+        let remaining = max_chars.saturating_sub(total_chars);
+        if remaining == 0 {
+            break;
+        }
+        let snippet = truncate(&content, remaining);
+        total_chars += snippet.chars().count();
+        names.push(name);
+        blocks.push(format!("# {name}\n{snippet}"));
+    }
+    let tokens = (total_chars + 3) / 4;
+    let summary = if names.is_empty() {
+        "no context files".to_string()
+    } else {
+        format!("{} (~{tokens} tok)", names.join(", "))
+    };
+    ToolResult::ok(blocks.join("\n\n"), summary)
 }

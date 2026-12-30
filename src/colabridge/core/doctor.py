@@ -9,11 +9,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .cloudflared import ensure_cloudflared, find_cloudflared
-from .colab_cloud import ColabCloudClient, eligible_gpu_specs
+from ..auth.google_auth import ensure_google_auth, load_oauth_client_config, oauth_status
+from ..cloud.colab_cloud import ColabCloudClient, eligible_gpu_specs
+from ..tunnel.cloudflared import ensure_cloudflared, find_cloudflared
 from .config import get_config_dir
 from .errors import ColabridgeError
-from .google_auth import ensure_google_auth, load_oauth_client_config, oauth_status
 from .state import (
     CONNECTION_FILENAME,
     OAUTH_CLIENT_FILENAME,
