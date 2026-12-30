@@ -43,6 +43,23 @@ traversal outside the workspace.
 - Fallback `<tool_call>{"name": "...", "arguments": {...}}</tool_call>` parser for
   smaller models or vLLM servers started without `--enable-auto-tool-choice`.
 
+## Rust engine backend
+
+A zero-dependency Rust crate under `crates/colabridge-agent-rs/` implements all 7 workspace
+tools (`read_file`, `write_file`, `edit_file`, `list_dir`, `glob_files`, `search_text`,
+`run_command`) with canonical path-traversal checks, line diffs, glob matching, and
+command timeouts.
+
+```bash
+cargo build --release --manifest-path crates/colabridge-agent-rs/Cargo.toml
+cargo test --manifest-path crates/colabridge-agent-rs/Cargo.toml
+```
+
+`colabridge.tools.execute_tool()` automatically uses the compiled `colabridge-agent`
+binary when found (via `COLABRIDGE_AGENT_BIN`, `PATH`, or
+`crates/colabridge-agent-rs/target/release/colabridge-agent`), and falls back transparently
+to the pure-Python implementation otherwise.
+
 ## Related modules
 
 - `colabridge.tools`: tool specs, workspace boundary, execution, and diff generation.

@@ -138,3 +138,29 @@ def test_run_command_and_unknown_tool(tmp_path: Path) -> None:
     outside = execute_tool("read_file", {"path": "../secret.txt"}, ctx)
     assert outside.ok is False
     assert "outside the workspace" in outside.output
+
+
+def test_python_fallback_and_rust_bridge(tmp_path: Path) -> None:
+    from colabridge.tools import active_backend, find_rust_agent_bin
+
+    (tmp_path / "x.py").write_text("val = 42\n", encoding="utf-8")
+    ctx = WorkspaceContext(tmp_path)
+
+    py_res = execute_tool("read_file", {"path": "x.py"}, ctx, use_rust=False)
+    assert py_res.ok is True
+    assert "1: val = 42" in py_res.output
+
+    if find_rust_agent_bin() is not None:
+        assert active_backend() == "rust"
+        rs_res = execute_tool("read_file", {"path": "x.py"}, ctx, use_rust=True)
+        assert rs_res.ok is True
+        assert "1: val = 42" in rs_res.output
+        edited = execute_tool(
+            "edit_file",
+            {"path": "x.py", "target": "42", "replacement": "99"},
+            ctx,
+            use_rust=True,
+        )
+        assert edited.ok is True
+        assert "(+1 -1)" in edited.summary
+        assert (tmp_path / "x.py").read_text(encoding="utf-8") == "val = 99\n"

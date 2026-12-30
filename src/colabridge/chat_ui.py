@@ -14,7 +14,7 @@ from rich.text import Text
 from .agent import ToolCall, build_agent_system_prompt, run_agent_turn
 from .chat import create_http_client, stream_chat
 from .errors import ColabridgeError
-from .tools import DEFAULT_TOOLS, TOOL_MAP, ToolResult, ToolSpec, WorkspaceContext
+from .tools import DEFAULT_TOOLS, TOOL_MAP, ToolResult, ToolSpec, WorkspaceContext, active_backend
 
 VALID_MODES = ("ask", "auto", "chat")
 
@@ -139,7 +139,7 @@ def print_banner(
     if workspace is not None:
         lines.append(f"[bold]Workspace[/bold] {escape(str(workspace))}")
     mode_desc = (
-        f"[green]{escape(mode)}[/green] ({len(DEFAULT_TOOLS)} tools)"
+        f"[green]{escape(mode)}[/green] ({len(DEFAULT_TOOLS)} tools · engine:{active_backend()})"
         if mode != "chat"
         else "[dim]chat (tools disabled)[/dim]"
     )
