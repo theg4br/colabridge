@@ -114,6 +114,9 @@ class ParamikoSSH:
                 "Check that the notebook bootstrap cell is still running and that the "
                 "host and password are current."
             ) from exc
+        transport = client.get_transport()
+        if transport is not None and hasattr(transport, "set_keepalive"):
+            transport.set_keepalive(15)
         self._client = client
         self._sock = proxy
 
