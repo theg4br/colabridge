@@ -325,6 +325,7 @@ def cloud_bootstrap_code(ssh_port: int | None = None) -> str:
     lines = [
         HELPERS_CODE.rstrip(),
         "",
+        "import shutil",
         f"SSH_PORT = {port_value}",
         "SSH_PASSWORD = secrets.token_urlsafe(16)",
         "ensure_openssh()",
@@ -363,6 +364,7 @@ def tailscale_bootstrap_code(
     lines = [
         HELPERS_CODE.rstrip(),
         "",
+        "import shutil",
         f"SSH_PORT = {port_value}",
         f"TS_AUTHKEY = {authkey!r}",
         f"TS_HOSTNAME = {node_name!r}",
