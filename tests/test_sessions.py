@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from colabridge.sessions import (
+from colabridge.harness.sessions import (
     auto_title,
     create_chat_session,
     delete_chat_session,

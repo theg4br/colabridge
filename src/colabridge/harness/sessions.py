@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .config import get_config_dir
+from ..core.config import get_config_dir
 
 CHATS_DIRNAME = "chats"
 CONTEXT_FILENAMES = ("AGENTS.md", "COLABRIDGE.md", "README.md")

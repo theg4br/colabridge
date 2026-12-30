@@ -6,8 +6,8 @@ from typing import Any
 import paramiko
 import pytest
 
-from colabridge.errors import ColabridgeError
-from colabridge.ssh import CommandResult, ParamikoSSH
+from colabridge.core.errors import ColabridgeError
+from colabridge.tunnel.ssh import CommandResult, ParamikoSSH
 
 
 class FakeProxy:

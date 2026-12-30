@@ -9,21 +9,7 @@ from typing import Any, Callable
 
 import httpx
 
-from .cloudflared import ensure_cloudflared, normalize_tunnel_host
-from .config import (
-    DEFAULT_GPU_MEMORY_UTILIZATION,
-    DEFAULT_LOCAL_PORT,
-    DEFAULT_MAX_MODEL_LEN,
-    DEFAULT_REMOTE_DIR,
-    DEFAULT_REMOTE_PORT,
-    DEFAULT_SSH_PORT,
-    DEFAULT_STARTUP_TIMEOUT,
-    generate_api_key,
-    resolve_model,
-)
-from .errors import ColabridgeError
-from .forwarding import PortForwarder
-from .remote import (
+from ..cloud.remote import (
     RemoteServerInfo,
     ServerSpec,
     alive_pid_command,
@@ -37,8 +23,22 @@ from .remote import (
     start_server_command,
     stop_server_command,
 )
+from ..core.config import (
+    DEFAULT_GPU_MEMORY_UTILIZATION,
+    DEFAULT_LOCAL_PORT,
+    DEFAULT_MAX_MODEL_LEN,
+    DEFAULT_REMOTE_DIR,
+    DEFAULT_REMOTE_PORT,
+    DEFAULT_SSH_PORT,
+    DEFAULT_STARTUP_TIMEOUT,
+    generate_api_key,
+    resolve_model,
+)
+from ..core.errors import ColabridgeError
+from ..core.state import clear_session, save_session
+from .cloudflared import ensure_cloudflared, normalize_tunnel_host
+from .forwarding import PortForwarder
 from .ssh import ParamikoSSH, SSHBackend
-from .state import clear_session, save_session
 
 Emit = Callable[[str], None]
 

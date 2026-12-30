@@ -12,8 +12,8 @@ from typing import Any, Callable, Mapping
 
 import httpx
 
+from ..core.errors import ColabridgeError
 from .connection import ParsedConnection, parse_connection_text
-from .errors import ColabridgeError
 from .notebook_template import (
     CLOUD_CONNECTION_MARKER,
     DEFAULT_SSH_PORT,

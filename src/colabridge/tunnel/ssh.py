@@ -6,9 +6,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Protocol, runtime_checkable
 
+from ..core.config import DEFAULT_SSH_PORT, DEFAULT_SSH_USER
+from ..core.errors import ColabridgeError
 from .cloudflared import build_ssh_proxy_command, normalize_tunnel_host
-from .config import DEFAULT_SSH_PORT, DEFAULT_SSH_USER
-from .errors import ColabridgeError
 
 
 @dataclass(frozen=True)

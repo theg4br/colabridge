@@ -10,8 +10,7 @@ import socket
 import threading
 from typing import Any
 
-from colabridge.config import DEFAULT_REMOTE_DIR
-from colabridge.remote import (
+from colabridge.cloud.remote import (
     alive_pid_command,
     check_vllm_command,
     gpu_info_command,
@@ -21,7 +20,8 @@ from colabridge.remote import (
     read_server_metadata_command,
     stop_server_command,
 )
-from colabridge.ssh import CommandResult
+from colabridge.core.config import DEFAULT_REMOTE_DIR
+from colabridge.tunnel.ssh import CommandResult
 
 
 class SocketChannel:

@@ -8,8 +8,8 @@ from urllib.parse import parse_qs
 import httpx
 import pytest
 
-from colabridge import colab_cloud
-from colabridge.colab_cloud import (
+from colabridge.cloud import colab_cloud
+from colabridge.cloud.colab_cloud import (
     CloudConnection,
     ColabCloudClient,
     RuntimeInfo,
@@ -20,8 +20,8 @@ from colabridge.colab_cloud import (
     parse_bootstrap_output,
     resolve_runtime_spec,
 )
-from colabridge.errors import ColabridgeError
-from colabridge.notebook_template import CLOUD_CONNECTION_MARKER, cloud_bootstrap_code
+from colabridge.cloud.notebook_template import CLOUD_CONNECTION_MARKER, cloud_bootstrap_code
+from colabridge.core.errors import ColabridgeError
 
 T4 = RuntimeSpec("VARIANT_GPU", "T4", "SHAPE_STANDARD", True)
 T4_HIGHMEM = RuntimeSpec("VARIANT_GPU", "T4", "SHAPE_HIGHMEM", True)

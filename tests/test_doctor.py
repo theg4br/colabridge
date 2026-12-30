@@ -8,8 +8,8 @@ from types import SimpleNamespace
 from typer.testing import CliRunner
 
 from colabridge import cli
-from colabridge.colab_cloud import RuntimeSpec
-from colabridge.doctor import (
+from colabridge.cloud.colab_cloud import RuntimeSpec
+from colabridge.core.doctor import (
     CheckResult,
     check_cloudflared,
     check_colab_api_live,
@@ -20,7 +20,7 @@ from colabridge.doctor import (
     format_doctor_report,
     has_failures,
 )
-from colabridge.errors import ColabridgeError
+from colabridge.core.errors import ColabridgeError
 
 runner = CliRunner()
 

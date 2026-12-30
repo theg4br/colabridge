@@ -6,8 +6,8 @@ from typing import Callable
 
 import pytest
 
-from colabridge.errors import ColabridgeError
-from colabridge.forwarding import PortForwarder
+from colabridge.core.errors import ColabridgeError
+from colabridge.tunnel.forwarding import PortForwarder
 
 
 class SocketChannel:

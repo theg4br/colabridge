@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from colabridge.remote import (
+from colabridge.cloud.remote import (
     RemoteFilePaths,
     RemoteServerInfo,
     ServerSpec,

@@ -8,15 +8,15 @@ from pathlib import Path
 import httpx
 import pytest
 
-from colabridge import cloudflared
-from colabridge.cloudflared import (
+from colabridge.core.errors import ColabridgeError
+from colabridge.tunnel import cloudflared
+from colabridge.tunnel.cloudflared import (
     build_ssh_proxy_command,
     download_cloudflared,
     ensure_cloudflared,
     find_cloudflared,
     normalize_tunnel_host,
 )
-from colabridge.errors import ColabridgeError
 
 
 @pytest.mark.parametrize(

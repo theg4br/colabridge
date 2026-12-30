@@ -12,9 +12,9 @@ from helpers import FakeOpenAIServer
 from typer.testing import CliRunner
 
 from colabridge import cli
-from colabridge.chat import run_prompt, run_repl, stream_chat
-from colabridge.errors import ColabridgeError
-from colabridge.state import load_session, save_session
+from colabridge.core.errors import ColabridgeError
+from colabridge.core.state import load_session, save_session
+from colabridge.harness.chat import run_prompt, run_repl, stream_chat
 
 runner = CliRunner()
 BASH = shutil.which("bash")

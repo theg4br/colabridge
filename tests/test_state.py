@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from colabridge.state import (
+from colabridge.core.state import (
     clear_connection,
     clear_oauth_client,
     clear_oauth_token,

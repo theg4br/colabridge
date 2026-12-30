@@ -12,10 +12,10 @@ from rich.markup import escape
 from rich.panel import Panel
 from rich.text import Text
 
-from .agent import ToolCall, build_agent_system_prompt, run_agent_turn
-from .chat import create_http_client, stream_chat
-from .errors import ColabridgeError
-from .tools import (
+from ..core.errors import ColabridgeError
+from ..harness.agent import ToolCall, build_agent_system_prompt, run_agent_turn
+from ..harness.chat import create_http_client, stream_chat
+from ..harness.tools import (
     DEFAULT_TOOLS,
     TOOL_MAP,
     ToolResult,

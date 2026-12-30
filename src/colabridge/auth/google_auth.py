@@ -17,8 +17,8 @@ from urllib.parse import parse_qs, urlencode, urlparse
 
 import httpx
 
-from .errors import ColabridgeError
-from .state import (
+from ..core.errors import ColabridgeError
+from ..core.state import (
     clear_oauth_client,
     clear_oauth_token,
     load_oauth_client,
