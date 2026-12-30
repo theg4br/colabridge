@@ -4,10 +4,41 @@ build-backend = "hatchling.build"
 
 [project]
 name = "colabridge"
-version = "0.1.0"
-description = "Run models on Google Colab GPUs and reach them from your local device over an SSH tunnel."
+version = "0.2.0"
+description = "Run open LLMs on Google Colab GPUs with a full-screen agent TUI, Rust tool engine, and Tailscale/SSH tunneling."
 readme = "README.md"
+license = { text = "MIT" }
 requires-python = ">=3.10"
+authors = [{ name = "Alaa Gabr", email = "xxalaagabr@gmail.com" }]
+keywords = [
+    "google-colab",
+    "gpu",
+    "vllm",
+    "llm",
+    "openai-api",
+    "ai-agent",
+    "coding-agent",
+    "tui",
+    "terminal",
+    "rust",
+    "tailscale",
+    "ssh-tunnel",
+    "cloudflared",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Rust",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Software Development :: Build Tools",
+]
 dependencies = [
     "typer>=0.12.3",
     "paramiko>=3.4",
@@ -23,6 +54,12 @@ dev = [
     "pytest-cov>=5",
     "ruff>=0.6",
 ]
+
+[project.urls]
+Homepage = "https://github.com/theg4br/colabridge"
+Repository = "https://github.com/theg4br/colabridge"
+Issues = "https://github.com/theg4br/colabridge/issues"
+Changelog = "https://github.com/theg4br/colabridge/blob/main/CHANGELOG.md"
 
 [project.scripts]
 colabridge = "colabridge.cli:main"
