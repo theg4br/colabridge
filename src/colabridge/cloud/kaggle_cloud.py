@@ -379,18 +379,26 @@ class KaggleCloudClient:
             headers["Authorization"] = f"Bearer {self.credentials.bearer_token}"
         else:
             auth = (self.credentials.username, self.credentials.key)
-        try:
-            response = self._client.request(
-                method,
-                url,
-                params=params,
-                json=json_body,
-                headers=headers or None,
-                auth=auth,
-                timeout=self.timeout,
-            )
-        except httpx.HTTPError as exc:
-            raise ColabridgeError(f"Could not reach Kaggle API: {exc}") from exc
+        last_exc: httpx.HTTPError | None = None
+        response: httpx.Response | None = None
+        for attempt in range(3):
+            try:
+                response = self._client.request(
+                    method,
+                    url,
+                    params=params,
+                    json=json_body,
+                    headers=headers or None,
+                    auth=auth,
+                    timeout=self.timeout,
+                )
+                break
+            except httpx.HTTPError as exc:
+                last_exc = exc
+                if attempt < 2:
+                    time.sleep(0.8 * (attempt + 1))
+        if response is None:
+            raise ColabridgeError(f"Could not reach Kaggle API: {last_exc}") from last_exc
         if response.status_code >= 400:
             detail = response.text.strip()[:300]
             raise ColabridgeError(
