@@ -25,7 +25,10 @@ from colabridge.cloud.kaggle_cloud import (
 from colabridge.core.errors import ColabridgeError
 
 
-def test_read_and_discover_kaggle_credentials(tmp_path: Path) -> None:
+def test_read_and_discover_kaggle_credentials(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("COLABRIDGE_CONFIG_DIR", str(tmp_path / "cfg"))
     bad = tmp_path / "kaggle.json"
     bad.write_text('{"username":"only-user"}', encoding="utf-8")
     with pytest.raises(ColabridgeError, match="missing 'username' or 'key'"):
