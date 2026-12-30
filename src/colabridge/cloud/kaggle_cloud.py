@@ -24,7 +24,7 @@ from .notebook_template import (
 )
 
 KAGGLE_API_BASE = "https://www.kaggle.com/api/v1"
-KAGGLE_SETTINGS_URL = "https://www.kaggle.com/settings"
+KAGGLE_SETTINGS_URL = "https://www.kaggle.com/settings/api"
 DEFAULT_KAGGLE_SLUG = "colabridge-gpu-bridge"
 CONNECTION_JSON_PREFIX = "COLABRIDGE_CONNECTION_JSON:"
 Emit = Callable[[str], None]
@@ -38,10 +38,19 @@ _ACCELERATOR_MAP = {
 
 @dataclass(frozen=True)
 class KaggleCredentials:
-    """Kaggle API username and key."""
+    """Kaggle API credentials (legacy username/key or modern KGAT_ Bearer token)."""
 
     username: str
-    key: str
+    key: str = ""
+    token: str | None = None
+
+    @property
+    def is_bearer(self) -> bool:
+        return bool(self.token) or self.key.startswith("KGAT_")
+
+    @property
+    def bearer_token(self) -> str:
+        return (self.token or self.key).strip()
 
 
 @dataclass(frozen=True)
@@ -165,20 +174,39 @@ def watch_for_kaggle_credentials(
 
 def save_kaggle_credentials(creds: KaggleCredentials) -> Path:
     """Persist Kaggle credentials with owner-only permissions."""
-    return save_kaggle_config({"username": creds.username, "key": creds.key})
+    payload: dict[str, Any] = {"username": creds.username}
+    if creds.key:
+        payload["key"] = creds.key
+    if creds.token:
+        payload["token"] = creds.token
+    return save_kaggle_config(payload)
 
 
 def load_kaggle_credentials() -> KaggleCredentials | None:
-    """Load Kaggle credentials from env vars, saved state, or ~/.kaggle/kaggle.json."""
+    """Load Kaggle creds from env vars, saved state, access_token, or kaggle.json."""
+    env_token = os.environ.get("KAGGLE_API_TOKEN", "").strip()
     env_user = os.environ.get("KAGGLE_USERNAME", "").strip()
     env_key = os.environ.get("KAGGLE_KEY", "").strip()
+    if env_token:
+        return KaggleCredentials(username=env_user, token=env_token)
     if env_user and env_key:
         return KaggleCredentials(username=env_user, key=env_key)
     saved = load_kaggle_config() or {}
+    saved_token = str(saved.get("token") or "").strip()
     saved_user = str(saved.get("username") or "").strip()
     saved_key = str(saved.get("key") or "").strip()
+    if saved_token:
+        return KaggleCredentials(username=saved_user, token=saved_token)
     if saved_user and saved_key:
         return KaggleCredentials(username=saved_user, key=saved_key)
+    token_file = Path.home() / ".kaggle" / "access_token"
+    if token_file.is_file():
+        try:
+            raw_tok = token_file.read_text(encoding="utf-8").strip()
+            if raw_tok:
+                return KaggleCredentials(username=saved_user or env_user, token=raw_tok)
+        except OSError:
+            pass
     default_file = Path.home() / ".kaggle" / "kaggle.json"
     if default_file.is_file():
         try:
@@ -332,13 +360,20 @@ class KaggleCloudClient:
         json_body: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         url = f"{self.base_url}{path}"
+        headers: dict[str, str] = {}
+        auth: tuple[str, str] | None = None
+        if self.credentials.is_bearer:
+            headers["Authorization"] = f"Bearer {self.credentials.bearer_token}"
+        else:
+            auth = (self.credentials.username, self.credentials.key)
         try:
             response = self._client.request(
                 method,
                 url,
                 params=params,
                 json=json_body,
-                auth=(self.credentials.username, self.credentials.key),
+                headers=headers or None,
+                auth=auth,
                 timeout=self.timeout,
             )
         except httpx.HTTPError as exc:
@@ -355,6 +390,45 @@ class KaggleCloudClient:
         except ValueError:
             return {"raw": response.text}
         return data if isinstance(data, dict) else {"data": data}
+
+    def resolve_username(self) -> str:
+        """Return the Kaggle username, inferring it from the API if only a Bearer token is set."""
+        if self.credentials.username:
+            return self.credentials.username
+        try:
+            data = self._request("GET", "/kernels/list", params={"group": "profile", "pageSize": 1})
+            items = data.get("data") if isinstance(data, dict) else None
+            if isinstance(items, list) and items and isinstance(items[0], dict):
+                ref = str(items[0].get("ref") or "")
+                if "/" in ref:
+                    owner = ref.split("/", 1)[0].strip()
+                    if owner:
+                        self.credentials = KaggleCredentials(
+                            username=owner,
+                            key=self.credentials.key,
+                            token=self.credentials.token,
+                        )
+                        return owner
+        except ColabridgeError:
+            pass
+        try:
+            data = self._request("GET", "/datasets/list", params={"group": "my", "pageSize": 1})
+            items = data.get("data") if isinstance(data, dict) else None
+            if isinstance(items, list) and items and isinstance(items[0], dict):
+                owner = str(items[0].get("ownerRefNullable") or "").strip()
+                if owner:
+                    self.credentials = KaggleCredentials(
+                        username=owner,
+                        key=self.credentials.key,
+                        token=self.credentials.token,
+                    )
+                    return owner
+        except ColabridgeError:
+            pass
+        raise ColabridgeError(
+            "Kaggle Bearer token loaded, but could not auto-detect your username. "
+            "Run: colabridge kaggle auth --username <your-kaggle-username>"
+        )
 
     def push_kernel(self, metadata: dict[str, Any], notebook: dict[str, Any]) -> str:
         """Push a GPU notebook kernel to Kaggle and return its ``user/slug`` ref."""
@@ -442,7 +516,8 @@ def provision_kaggle_connection(
     emit: Emit = print,
 ) -> KaggleConnection:
     """Push a Kaggle GPU bridge kernel and wait until its SSH tunnel is live."""
-    metadata = build_kaggle_metadata(client.credentials.username, slug=slug, gpu=gpu)
+    username = client.resolve_username()
+    metadata = build_kaggle_metadata(username, slug=slug, gpu=gpu)
     notebook = build_kaggle_notebook(
         ssh_port=ssh_port,
         transport=transport,
