@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import shutil
+import subprocess
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -232,6 +234,7 @@ def build_kaggle_notebook(
     ssh_port: int = DEFAULT_SSH_PORT,
     transport: str = "tailscale",
     tailscale_authkey: str | None = None,
+    tailscale_hostname: str | None = None,
     password: str | None = None,
     keep_alive_seconds: int = 3600 * 8,
 ) -> dict[str, Any]:
@@ -247,9 +250,19 @@ def build_kaggle_notebook(
         bootstrap = tailscale_bootstrap_code(
             authkey=tailscale_authkey,
             ssh_port=ssh_port,
+            hostname=tailscale_hostname or "colabridge-kaggle",
+        )
+        # Ensure sshd uses our exact deterministic session_password for fast-path Tailscale auth.
+        bootstrap = bootstrap.replace(
+            "SSH_PASSWORD = secrets.token_urlsafe(16)",
+            f"SSH_PASSWORD = {session_password!r}",
         )
     else:
         bootstrap = cloud_bootstrap_code(ssh_port=ssh_port)
+        bootstrap = bootstrap.replace(
+            "SSH_PASSWORD = secrets.token_urlsafe(16)",
+            f"SSH_PASSWORD = {session_password!r}",
+        )
 
     runner_code = (
         "import json, os, time\n"
@@ -487,26 +500,81 @@ def _split_ref(ref: str) -> tuple[str, str]:
     return parts[0], parts[1]
 
 
+def discover_tailscale_peer_ip(hostname: str) -> str | None:
+    """Return the IPv4 address of an online Tailscale peer matching ``hostname``."""
+    if not hostname or not shutil.which("tailscale"):
+        return None
+    try:
+        completed = subprocess.run(
+            ["tailscale", "status", "--json"],
+            capture_output=True,
+            text=True,
+            timeout=5.0,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if completed.returncode != 0 or not completed.stdout.strip():
+        return None
+    try:
+        data = json.loads(completed.stdout)
+    except json.JSONDecodeError:
+        return None
+    peers = data.get("Peer") if isinstance(data, dict) else None
+    if not isinstance(peers, dict):
+        return None
+    target = hostname.strip().lower()
+    for peer in peers.values():
+        if not isinstance(peer, dict) or not peer.get("Online"):
+            continue
+        name = str(peer.get("HostName") or "").strip().lower()
+        dns = str(peer.get("DNSName") or "").split(".", 1)[0].strip().lower()
+        if name == target or dns == target:
+            ips = peer.get("TailscaleIPs")
+            if isinstance(ips, list):
+                for ip in ips:
+                    if isinstance(ip, str) and "." in ip:
+                        return ip
+    return None
+
+
 def wait_for_kaggle_connection(
     client: KaggleCloudClient,
     ref: str,
     *,
-    timeout: float = 300.0,
+    timeout: float = 900.0,
     poll_interval: float = 5.0,
     emit: Emit = print,
+    tailscale_hostname: str | None = None,
+    session_password: str | None = None,
+    ssh_port: int = DEFAULT_SSH_PORT,
+    peer_lookup: Callable[[str], str | None] = discover_tailscale_peer_ip,
 ) -> ParsedConnection:
-    """Poll a running Kaggle kernel until SSH connection JSON appears in logs."""
+    """Wait for a Kaggle kernel to expose SSH via Tailscale peer detection or logs."""
     deadline = time.monotonic() + timeout
     last_status = ""
     while True:
         status_data = client.kernel_status(ref)
         status = str(status_data.get("status") or "").lower()
         if status and status != last_status:
-            emit(f"Kaggle kernel {ref}: {status}")
+            if "queued" in status:
+                emit(f"Kaggle kernel {ref}: queued (waiting for a free GPU...)")
+            else:
+                emit(f"Kaggle kernel {ref}: {status}")
             last_status = status
         if "error" in status or "cancel" in status:
             msg = str(status_data.get("failureMessage") or status)
             raise ColabridgeError(f"Kaggle kernel {ref} failed: {msg}")
+        if tailscale_hostname and session_password:
+            peer_ip = peer_lookup(tailscale_hostname)
+            if peer_ip:
+                emit(f"Detected Kaggle node online on Tailscale: {peer_ip}")
+                return ParsedConnection(
+                    host=peer_ip,
+                    password=session_password,
+                    ssh_port=ssh_port,
+                    transport="tailscale",
+                )
         output_data = client.kernel_output(ref)
         log_text = str(output_data.get("log") or output_data.get("raw") or "")
         parsed = parse_connection_from_output(log_text)
@@ -515,7 +583,9 @@ def wait_for_kaggle_connection(
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise ColabridgeError(
-                f"Timed out waiting for SSH connection from Kaggle kernel {ref}."
+                f"Timed out waiting for Kaggle kernel {ref} "
+                f"(last status: {last_status or 'unknown'}). "
+                f"Check https://www.kaggle.com/code/{ref}"
             )
         time.sleep(min(poll_interval, remaining))
 
@@ -528,26 +598,37 @@ def provision_kaggle_connection(
     transport: str = "tailscale",
     tailscale_authkey: str | None = None,
     ssh_port: int = DEFAULT_SSH_PORT,
-    timeout: float = 300.0,
+    timeout: float = 900.0,
     poll_interval: float = 5.0,
     emit: Emit = print,
 ) -> KaggleConnection:
     """Push a Kaggle GPU bridge kernel and wait until its SSH tunnel is live."""
     username = client.resolve_username()
+    session_password = secrets.token_urlsafe(12)
+    ts_hostname = (
+        f"colabridge-kaggle-{secrets.token_hex(4)}"
+        if transport.strip().lower() == "tailscale"
+        else None
+    )
     metadata = build_kaggle_metadata(username, slug=slug, gpu=gpu)
     notebook = build_kaggle_notebook(
         ssh_port=ssh_port,
         transport=transport,
         tailscale_authkey=tailscale_authkey,
+        tailscale_hostname=ts_hostname,
+        password=session_password,
     )
     emit(f"Pushing Kaggle GPU kernel ({gpu}, transport={transport})...")
     ref = client.push_kernel(metadata, notebook)
-    emit(f"Kaggle kernel started: {ref}")
+    emit(f"Kaggle kernel started: https://www.kaggle.com/code/{ref}")
     conn = wait_for_kaggle_connection(
         client,
         ref,
         timeout=timeout,
         poll_interval=poll_interval,
         emit=emit,
+        tailscale_hostname=ts_hostname,
+        session_password=session_password,
+        ssh_port=ssh_port,
     )
     return KaggleConnection(ref=ref, gpu=gpu.upper(), connection=conn)
