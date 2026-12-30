@@ -1,7 +1,12 @@
 <div align="center">
   <img src="assets/logo.svg" alt="colabridge logo" width="560" />
 
-  <p><strong>Run open LLMs on Google Colab GPUs and code with a full-screen agent TUI over private WireGuard / SSH tunnels.</strong></p>
+  <p><strong>Your local terminal coding agent, powered by free Google Colab GPUs.</strong></p>
+
+  <p>
+    colabridge bridges your local codebase to a remote vLLM server running on Google Colab over a private, zero-domain tunnel (Tailscale WireGuard or SSH/Cloudflare).
+    Launch a single command to open a full-screen, pure-black terminal UI where open-weight models can actually read, edit, search, and run commands inside your project.
+  </p>
 
   <p>
     <a href="https://github.com/theg4br/colabridge/actions/workflows/ci.yml"><img src="https://github.com/theg4br/colabridge/actions/workflows/ci.yml/badge.svg?branch=dev" alt="CI" /></a>
@@ -125,40 +130,6 @@ colabridge --no-dir         # Pure chat mode (no workspace or file tools)
 | `--local-port N` | `18742` | Local forwarded port (dedicated, avoids `8000` conflicts) |
 | `--hf-cache-dir PATH` | auto Drive | Remote HF/vLLM cache dir (`COLABRIDGE_HF_CACHE_DIR`) |
 | `--chat` | off | Open the agent UI once `/health` is ready |
-
-## Project Structure
-
-```text
-colabridge/
-├── assets/
-│   └── logo.svg                 # Brand mark & wordmark
-├── crates/
-│   └── colabridge-agent-rs/     # Zero-dependency Rust tool engine & daemon
-├── docs/
-│   ├── phases/                  # Phase design docs (mvp, cloud-automation, agent-harness, rust-core, testing-automation)
-│   └── features/                # Feature specs (cloud-api, agent-tools, doctor, ssh-tunnel, ...)
-├── notebooks/
-│   └── colabridge.ipynb         # Generated manual Colab fallback notebook
-├── src/colabridge/
-│   ├── tui.py                   # Full-screen pure-black interactive TUI
-│   ├── chat_ui.py               # Rich/prompt_toolkit streaming UI & tool cards
-│   ├── agent.py                 # Multi-step tool-calling loop + XML fallback
-│   ├── tools.py                 # Tool registry, schemas & persistent Rust daemon bridge
-│   ├── sessions.py              # Persistent chats, token budget & workspace context loader
-│   ├── colab_cloud.py           # Official Google Colab API (REST + MCP) client
-│   ├── google_auth.py           # OAuth 2.0 PKCE desktop auth
-│   ├── doctor.py                # Environment & live API diagnostics
-│   ├── remote.py                # Remote vLLM / GPU / Drive cache commands
-│   ├── serve.py                 # Forwarder & vLLM lifecycle orchestration
-│   ├── ssh.py                   # Paramiko SSH (direct Tailscale or cloudflared proxy)
-│   ├── cloudflared.py           # cloudflared locator & curl-first downloader
-│   ├── state.py                 # Owner-only (0600) local state persistence
-│   └── cli.py                   # Typer CLI entry point
-├── tests/                       # 300+ Python unit/integration tests
-├── CHANGELOG.md
-├── CONTRIBUTING.md
-└── LICENSE                      # MIT
-```
 
 ## Security
 
