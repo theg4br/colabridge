@@ -19,6 +19,7 @@ import httpx
 
 from .errors import ColabridgeError
 from .state import (
+    clear_oauth_client,
     clear_oauth_token,
     load_oauth_client,
     load_oauth_token,
@@ -29,6 +30,11 @@ from .state import (
 COLAB_SCOPE = "https://www.googleapis.com/auth/colaboratory"
 GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
+GOOGLE_REVOKE_URL = "https://oauth2.googleapis.com/revoke"
+COLAB_API_CONSOLE_URL = (
+    "https://console.cloud.google.com/apis/library/colaboratory.googleapis.com"
+)
+OAUTH_CLIENTS_CONSOLE_URL = "https://console.cloud.google.com/auth/clients/create"
 
 ENV_CLIENT_ID = "COLABRIDGE_GOOGLE_CLIENT_ID"
 ENV_CLIENT_SECRET = "COLABRIDGE_GOOGLE_CLIENT_SECRET"
@@ -123,6 +129,137 @@ def read_client_secrets_file(path: Path) -> dict[str, str]:
             f"OAuth client secrets file {path} is missing client_id or client_secret."
         )
     return values
+
+
+def _default_secret_search_dirs() -> tuple[Path, ...]:
+    home = Path.home()
+    return (home / "Downloads", home / "Desktop", home, Path.cwd())
+
+
+def discover_client_secrets_file(
+    search_dirs: tuple[Path, ...] | list[Path] | None = None,
+) -> Path | None:
+    """Find the newest valid Google OAuth desktop-client JSON in common folders."""
+    dirs = tuple(search_dirs) if search_dirs is not None else _default_secret_search_dirs()
+    candidates: list[tuple[float, Path]] = []
+    seen: set[Path] = set()
+    for directory in dirs:
+        try:
+            if not directory.is_dir():
+                continue
+            matches = [
+                *directory.glob("client_secret_*.json"),
+                *directory.glob("client_secrets*.json"),
+            ]
+        except OSError:
+            continue
+        for path in matches:
+            try:
+                resolved = path.resolve()
+                if resolved in seen or not path.is_file():
+                    continue
+                seen.add(resolved)
+                mtime = path.stat().st_mtime
+            except OSError:
+                continue
+            try:
+                parsed = read_client_secrets_file(path)
+            except ColabridgeError:
+                continue
+            if all(parsed.get(field) for field in ("client_id", "client_secret", "project_id")):
+                candidates.append((mtime, path))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    return candidates[0][1]
+
+
+def watch_for_client_secrets(
+    search_dirs: tuple[Path, ...] | list[Path] | None = None,
+    *,
+    timeout: float = 120.0,
+    poll_interval: float = 1.5,
+    emit: Emit = print,
+) -> Path | None:
+    """Wait briefly for a newly downloaded OAuth client JSON to appear."""
+    dirs = tuple(search_dirs) if search_dirs is not None else _default_secret_search_dirs()
+    existing: set[Path] = set()
+    for directory in dirs:
+        try:
+            if not directory.is_dir():
+                continue
+            for path in (
+                *directory.glob("client_secret_*.json"),
+                *directory.glob("client_secrets*.json"),
+            ):
+                try:
+                    existing.add(path.resolve())
+                except OSError:
+                    continue
+        except OSError:
+            continue
+    emit(f"Watching for a downloaded client_secret_*.json (up to {int(timeout)}s)...")
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        for directory in dirs:
+            try:
+                if not directory.is_dir():
+                    continue
+                matches = [
+                    *directory.glob("client_secret_*.json"),
+                    *directory.glob("client_secrets*.json"),
+                ]
+            except OSError:
+                continue
+            for path in matches:
+                try:
+                    resolved = path.resolve()
+                    if resolved in existing or not path.is_file():
+                        continue
+                except OSError:
+                    continue
+                try:
+                    parsed = read_client_secrets_file(path)
+                except ColabridgeError:
+                    continue
+                if all(
+                    parsed.get(field) for field in ("client_id", "client_secret", "project_id")
+                ):
+                    return path
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(poll_interval, remaining))
+    return None
+
+
+def revoke_token(
+    token: Mapping[str, Any] | None,
+    *,
+    http_client: httpx.Client | None = None,
+    timeout: float = 10.0,
+) -> bool:
+    """Best-effort revocation of a saved Google OAuth token."""
+    if not token:
+        return False
+    secret = token.get("refresh_token") or token.get("access_token")
+    if not isinstance(secret, str) or not secret.strip():
+        return False
+    owns_client = http_client is None
+    client = http_client or httpx.Client(timeout=timeout)
+    try:
+        response = client.post(
+            GOOGLE_REVOKE_URL,
+            data={"token": secret.strip()},
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            timeout=timeout,
+        )
+        return response.status_code == 200
+    except httpx.HTTPError:
+        return False
+    finally:
+        if owns_client:
+            client.close()
 
 
 def token_expired(
@@ -390,9 +527,19 @@ def ensure_google_auth(
     return str(token["access_token"])
 
 
-def logout_google() -> bool:
-    """Forget the saved Google token (client configuration is kept)."""
-    return clear_oauth_token()
+def logout_google(
+    *,
+    revoke: bool = False,
+    clear_client: bool = False,
+    http_client: httpx.Client | None = None,
+) -> bool:
+    """Forget the saved Google token, optionally revoking it and clearing client config."""
+    token = load_oauth_token()
+    if revoke and token is not None:
+        revoke_token(token, http_client=http_client)
+    removed_token = clear_oauth_token()
+    removed_client = clear_oauth_client() if clear_client else False
+    return removed_token or removed_client
 
 
 def oauth_status() -> dict[str, Any]:
