@@ -20,8 +20,10 @@ from colabridge.google_auth import (
     ENV_CLIENT_ID,
     ENV_CLIENT_SECRET,
     ENV_PROJECT_ID,
+    GOOGLE_REVOKE_URL,
     GOOGLE_TOKEN_URL,
     OAuthClientConfig,
+    discover_client_secrets_file,
     ensure_google_auth,
     load_oauth_client_config,
     login_oauth,
@@ -30,6 +32,7 @@ from colabridge.google_auth import (
     oauth_status,
     read_client_secrets_file,
     refresh_access_token,
+    revoke_token,
     save_oauth_client_config,
     token_expired,
 )
@@ -589,3 +592,73 @@ def test_oauth_status_and_logout() -> None:
     assert oauth_status()["signed_in"] is False
     assert clear_oauth_token() is False
     assert oauth_token_path().name == "oauth_token.json"
+
+
+def test_discover_client_secrets_file_picks_newest_valid(tmp_path: Path) -> None:
+    bad = tmp_path / "client_secret_bad.json"
+    bad.write_text("{not-json", encoding="utf-8")
+
+    older = tmp_path / "client_secret_old.json"
+    older.write_text(
+        json.dumps(
+            {
+                "installed": {
+                    "client_id": "old-id",
+                    "client_secret": "old-secret",
+                    "project_id": "old-proj",
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    newer = tmp_path / "client_secret_new.json"
+    newer.write_text(
+        json.dumps(
+            {
+                "installed": {
+                    "client_id": "new-id",
+                    "client_secret": "new-secret",
+                    "project_id": "new-proj",
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    now = time.time()
+    import os
+
+    os.utime(older, (now - 100, now - 100))
+    os.utime(newer, (now, now))
+
+    assert discover_client_secrets_file([tmp_path]) == newer
+    empty_dir = tmp_path / "empty"
+    empty_dir.mkdir()
+    assert discover_client_secrets_file([empty_dir]) is None
+
+
+def test_revoke_token_and_logout_with_revoke_and_clear_client() -> None:
+    seen: list[tuple[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((str(request.url), request.content.decode("utf-8")))
+        return httpx.Response(200)
+
+    save_oauth_client_config(
+        {"client_id": "cid", "client_secret": "secret", "project_id": "proj"}
+    )
+    save_oauth_token(
+        {
+            "access_token": "acc-1",
+            "expires_at": int(time.time()) + 3600,
+            "refresh_token": "ref-1",
+        }
+    )
+    with _mock_client(handler) as client:
+        assert revoke_token({"refresh_token": "ref-1"}, http_client=client) is True
+        assert logout_google(revoke=True, clear_client=True, http_client=client) is True
+
+    assert len(seen) == 2
+    assert seen[0][0] == GOOGLE_REVOKE_URL
+    assert "token=ref-1" in seen[0][1]
+    assert load_oauth_token() is None
+    assert load_oauth_client() is None
