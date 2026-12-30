@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import socket
 import threading
@@ -460,14 +461,24 @@ class _TUIState:
                 )
                 return out
             if self.phase == "error":
+                err_lines = self.connect_error.splitlines()
+                shown = err_lines[:10]
+                if len(err_lines) > 10:
+                    shown.append(f"... ({len(err_lines) - 10} more lines)")
                 out = [
                     ("class:brand", _WORDMARK + "\n\n"),
                     ("class:err", "  ✗ Connection failed\n\n"),
-                    ("class:fg", f"  {self.connect_error}\n\n"),
-                    ("class:brand", "  [Enter]"),
-                    ("class:fg", "  Try again\n"),
-                    ("class:muted", "  [q]      Quit\n"),
                 ]
+                for ln in shown:
+                    out.append(("class:fg", f"  {ln[:110]}\n"))
+                out.extend(
+                    [
+                        ("class:bg", "\n"),
+                        ("class:brand", "  [Enter]"),
+                        ("class:fg", "  Try again\n"),
+                        ("class:muted", "  [q]      Quit\n"),
+                    ]
+                )
                 return out
 
             out = []
@@ -1042,9 +1053,13 @@ def run_fullscreen_tui(
         full_screen=True,
         mouse_support=True,
     )
+    paramiko_logger = logging.getLogger("paramiko.transport")
+    prev_level = paramiko_logger.level
+    paramiko_logger.setLevel(logging.CRITICAL)
     try:
         application.run()
     finally:
+        paramiko_logger.setLevel(prev_level)
         state.shutdown_event.set()
         close_rust_daemon()
         if owns_client:
