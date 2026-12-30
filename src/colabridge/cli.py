@@ -64,6 +64,7 @@ from .state import (
     save_connection,
     save_tailscale_config,
 )
+from .tui import run_fullscreen_tui
 from .wizard import QuestionaryPrompter, ensure_oauth_client, run_wizard
 
 app = typer.Typer(
@@ -120,7 +121,7 @@ def _main_callback(
             if sys.stdin.isatty() and sys.stdout.isatty():
                 active = load_session()
                 if active and active.get("base_url") and active.get("api_key"):
-                    _start_chat(
+                    run_fullscreen_tui(
                         str(active["base_url"]),
                         str(active["api_key"]),
                         str(
@@ -129,9 +130,10 @@ def _main_callback(
                             or ""
                         ),
                         session=active,
+                        on_connect=lambda: _run_start(),
                     )
                     return
-                run_terminal_chat(
+                run_fullscreen_tui(
                     "",
                     "",
                     "not connected",
