@@ -19,6 +19,15 @@ jobs:
       - name: Lint
         run: ruff check src tests
 
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test Rust agent engine
+        run: cargo test --manifest-path crates/colabridge-agent-rs/Cargo.toml
+      - name: Build release binary
+        run: cargo build --release --manifest-path crates/colabridge-agent-rs/Cargo.toml
+
   test:
     runs-on: ubuntu-latest
     strategy:

@@ -428,6 +428,9 @@ uv venv --python 3.12
 uv pip install --python .venv/bin/python -e ".[dev]"
 ruff check src tests
 .venv/bin/pytest --cov=colabridge --cov-report=term-missing
+# Optional fast Rust tool engine (used automatically when built):
+cargo build --release --manifest-path crates/colabridge-agent-rs/Cargo.toml
+cargo test --manifest-path crates/colabridge-agent-rs/Cargo.toml
 ```
 
 The committed notebook is generated from `src/colabridge/notebook_template.py`; after

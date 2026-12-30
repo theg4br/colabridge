@@ -1,0 +1,9 @@
+[package]
+name = "colabridge-agent"
+version = "0.1.0"
+edition = "2021"
+description = "Fast zero-dependency Rust workspace tool engine for colabridge."
+
+[[bin]]
+name = "colabridge-agent"
+path = "src/main.rs"

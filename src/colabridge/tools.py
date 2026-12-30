@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import difflib
 import fnmatch
+import json
+import os
 import re
+import shutil
 import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -473,17 +476,87 @@ def tool_schemas(tools: tuple[ToolSpec, ...] = DEFAULT_TOOLS) -> list[dict[str, 
     return [tool.to_openai_schema() for tool in tools]
 
 
+def find_rust_agent_bin() -> Path | None:
+    """Locate the compiled Rust ``colabridge-agent`` binary, if available."""
+    env_bin = os.environ.get("COLABRIDGE_AGENT_BIN", "").strip()
+    if env_bin:
+        candidate = Path(env_bin).expanduser()
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return candidate
+    which = shutil.which("colabridge-agent")
+    if which:
+        return Path(which)
+    repo_release = (
+        Path(__file__).resolve().parents[2]
+        / "crates"
+        / "colabridge-agent-rs"
+        / "target"
+        / "release"
+        / "colabridge-agent"
+    )
+    if repo_release.is_file() and os.access(repo_release, os.X_OK):
+        return repo_release
+    return None
+
+
+def active_backend() -> str:
+    """Return ``'rust'`` when the Rust tool engine binary is available, else ``'python'``."""
+    return "rust" if find_rust_agent_bin() is not None else "python"
+
+
+def _execute_via_rust(
+    binary: Path,
+    name: str,
+    arguments: dict[str, Any],
+    context: WorkspaceContext,
+) -> ToolResult | None:
+    payload = json.dumps({"tool": name, "root": str(context.root), "args": arguments})
+    try:
+        proc = subprocess.run(
+            [str(binary), "exec"],
+            input=payload,
+            capture_output=True,
+            text=True,
+            timeout=MAX_COMMAND_TIMEOUT + 10.0,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return None
+    try:
+        data = json.loads(proc.stdout.strip().splitlines()[-1])
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(data, dict) or "ok" not in data:
+        return None
+    diff_val = data.get("diff")
+    return ToolResult(
+        ok=bool(data.get("ok")),
+        output=str(data.get("output") or ""),
+        summary=str(data.get("summary") or ""),
+        diff=str(diff_val) if isinstance(diff_val, str) else None,
+    )
+
+
 def execute_tool(
     name: str,
     arguments: dict[str, Any],
     context: WorkspaceContext,
     *,
     registry: dict[str, ToolSpec] = TOOL_MAP,
+    use_rust: bool = True,
 ) -> ToolResult:
-    """Execute a registered tool by name and return a structured result."""
+    """Execute a registered tool by name, preferring the Rust engine when available."""
     spec = registry.get(name)
     if spec is None:
         return ToolResult(False, f"Unknown tool: {name}", "unknown tool")
+    if use_rust and registry is TOOL_MAP:
+        binary = find_rust_agent_bin()
+        if binary is not None:
+            rust_result = _execute_via_rust(binary, name, arguments, context)
+            if rust_result is not None:
+                return rust_result
     try:
         return spec.handler(context, arguments)
     except Exception as exc:  # noqa: BLE001 - return tool errors back to the model
