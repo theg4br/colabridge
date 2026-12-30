@@ -24,6 +24,7 @@ from .notebook_template import (
 )
 
 KAGGLE_API_BASE = "https://www.kaggle.com/api/v1"
+KAGGLE_SETTINGS_URL = "https://www.kaggle.com/settings"
 DEFAULT_KAGGLE_SLUG = "colabridge-gpu-bridge"
 CONNECTION_JSON_PREFIX = "COLABRIDGE_CONNECTION_JSON:"
 Emit = Callable[[str], None]
@@ -113,6 +114,53 @@ def discover_kaggle_credentials_file(
         return None
     candidates.sort(key=lambda item: item[0], reverse=True)
     return candidates[0][1]
+
+
+def watch_for_kaggle_credentials(
+    search_dirs: tuple[Path, ...] | list[Path] | None = None,
+    *,
+    timeout: float = 180.0,
+    poll_interval: float = 1.5,
+    emit: Emit = print,
+    stop_event: Any | None = None,
+) -> Path | None:
+    """Wait for a newly downloaded ``kaggle.json`` to appear in common folders."""
+    dirs = tuple(search_dirs) if search_dirs is not None else _default_kaggle_search_dirs()
+    existing: dict[Path, float] = {}
+    for directory in dirs:
+        candidate = directory / "kaggle.json"
+        try:
+            if candidate.is_file():
+                existing[candidate.resolve()] = candidate.stat().st_mtime
+        except OSError:
+            continue
+    emit(f"Waiting for kaggle.json in ~/Downloads (up to {int(timeout)}s)...")
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if stop_event is not None and stop_event.is_set():
+            return None
+        for directory in dirs:
+            candidate = directory / "kaggle.json"
+            try:
+                if not candidate.is_file():
+                    continue
+                resolved = candidate.resolve()
+                mtime = candidate.stat().st_mtime
+            except OSError:
+                continue
+            prev_mtime = existing.get(resolved)
+            if prev_mtime is not None and mtime <= prev_mtime:
+                continue
+            try:
+                read_kaggle_credentials_file(candidate)
+            except ColabridgeError:
+                continue
+            return candidate
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(poll_interval, remaining))
+    return None
 
 
 def save_kaggle_credentials(creds: KaggleCredentials) -> Path:
