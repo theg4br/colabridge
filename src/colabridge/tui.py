@@ -61,17 +61,18 @@ class _TUIState:
         api_key: str,
         model: str,
         mode: str,
-        workspace: Path,
+        workspace: Path | None,
         system: str | None,
         session: dict[str, Any] | None,
     ) -> None:
         self.base_url = base_url
         self.api_key = api_key
         self.model = model
-        self.mode = mode
+        self.no_dir: bool = workspace is None
+        self.mode = "chat" if self.no_dir else mode
         self.system = system
         self.session = session
-        self.context = WorkspaceContext(workspace)
+        self.context = WorkspaceContext(workspace or Path.cwd())
         self.messages: list[dict[str, Any]] = self._initial_messages()
         self.entries: list[list[tuple[str, str]]] = []
         self.streaming_text: str = ""
@@ -156,10 +157,11 @@ class _TUIState:
     def _add_chat_welcome(self) -> None:
         self.entries.clear()
         self.entries.append([("class:brand", _WORDMARK + "\n")])
+        loc = "no directory (chat only)" if self.no_dir else str(self.context.root)
         self.entries.append(
             [
                 ("class:ok", f"  ● {self.model}\n"),
-                ("class:muted", f"  {self.context.root}\n"),
+                ("class:muted", f"  {loc}\n"),
             ]
         )
 
@@ -349,25 +351,42 @@ class _TUIState:
                 self.messages = self._initial_messages()
             self.append_note(f"switched to {new_mode}", "class:ok")
             return ""
+        if cmd == "/nodir":
+            with self.lock:
+                self.no_dir = True
+                self.mode = "chat"
+                self.messages = self._initial_messages()
+            self.append_note("detached workspace (chat only)", "class:ok")
+            return ""
         if cmd == "/cwd":
             if not arg:
-                self.append_note(f"workspace: {self.context.root}", "class:fg")
+                loc = "none (no directory)" if self.no_dir else str(self.context.root)
+                self.append_note(f"workspace: {loc}", "class:fg")
+                return ""
+            if arg.lower() in ("none", "off", "-"):
+                with self.lock:
+                    self.no_dir = True
+                    self.mode = "chat"
+                    self.messages = self._initial_messages()
+                self.append_note("detached workspace (chat only)", "class:ok")
                 return ""
             candidate = Path(arg).expanduser().resolve()
             if not candidate.is_dir():
                 self.append_note(f"not a directory: {candidate}", "class:err")
                 return ""
             with self.lock:
+                self.no_dir = False
                 self.context = WorkspaceContext(candidate)
-                if self.mode != "chat":
-                    self.messages[0:1] = self._initial_messages()
+                if self.mode == "chat":
+                    self.mode = "ask"
+                self.messages[0:1] = self._initial_messages()
             self.append_note(f"workspace updated: {candidate}", "class:ok")
             return ""
         if cmd == "/status":
             turns = sum(1 for m in self.messages if m.get("role") == "user")
             lines = [
                 f"model     {self.model if self.connected else 'not connected'}",
-                f"workspace {self.context.root}",
+                f"workspace {'none (no directory)' if self.no_dir else self.context.root}",
                 f"mode      {self.mode}",
                 f"turns     {turns}",
             ]
@@ -386,7 +405,8 @@ class _TUIState:
                     ("class:muted", "    /context              show loaded context & tokens\n"),
                     ("class:muted", "    /mode ask|auto|chat   switch permission mode\n"),
                     ("class:muted", "    /tools                list workspace tools\n"),
-                    ("class:muted", "    /cwd [path]           show or change workspace\n"),
+                    ("class:muted", "    /cwd [path|none]      change or detach workspace\n"),
+                    ("class:muted", "    /nodir                work without a directory\n"),
                     ("class:muted", "    /compact              trim older tool outputs\n"),
                     ("class:muted", "    /status               show session status\n"),
                     ("class:muted", "    /reset                clear history\n"),
@@ -591,6 +611,7 @@ def run_fullscreen_tui(
     client: Any = None,
     mode: str = "ask",
     workspace: Path | None = None,
+    no_dir: bool = False,
     registry: dict[str, ToolSpec] = TOOL_MAP,
     connect_worker: Callable[[_TUIState, str, Any], None] = _auto_connect_worker,
 ) -> None:
@@ -621,7 +642,7 @@ def run_fullscreen_tui(
         api_key=api_key,
         model=model,
         mode=mode,
-        workspace=workspace or Path.cwd(),
+        workspace=None if no_dir else (workspace or Path.cwd()),
         system=system,
         session=session,
     )
@@ -678,6 +699,8 @@ def run_fullscreen_tui(
         ]
 
     def _status_left() -> list[tuple[str, str]]:
+        if state.no_dir:
+            return [("class:statusbar-path", " no directory")]
         return [("class:statusbar-path", f" {_short_path(state.context.root)}")]
 
     def _status_right() -> list[tuple[str, str]]:

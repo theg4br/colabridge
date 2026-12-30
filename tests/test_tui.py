@@ -142,3 +142,35 @@ def test_pick_local_port_falls_back_when_busy() -> None:
         chosen = _pick_local_port(busy_port)
         assert chosen != busy_port
         assert chosen > 0
+
+
+def test_tui_no_dir_and_cwd_none_toggle(tmp_path: Path) -> None:
+    state = _TUIState(
+        base_url="http://127.0.0.1:18742/v1",
+        api_key="sk-test",
+        model="qwen2.5-3b",
+        mode="ask",
+        workspace=None,
+        system=None,
+        session=None,
+    )
+    assert state.no_dir is True
+    assert state.mode == "chat"
+    assert "no directory" in "".join(text for _, text in state.render_body())
+
+    # Re-attach a real directory.
+    assert state.handle_command(f"/cwd {tmp_path}") == ""
+    assert state.no_dir is False
+    assert state.mode == "ask"
+    assert state.context.root == tmp_path.resolve()
+
+    # Detach again with /cwd none and /nodir.
+    assert state.handle_command("/cwd none") == ""
+    assert state.no_dir is True
+    assert state.mode == "chat"
+
+    state.no_dir = False
+    state.mode = "ask"
+    assert state.handle_command("/nodir") == ""
+    assert state.no_dir is True
+    assert state.mode == "chat"
