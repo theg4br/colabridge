@@ -9,6 +9,8 @@ import os
 import re
 import shutil
 import subprocess
+import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -65,6 +67,8 @@ class ToolResult:
     output: str
     summary: str
     diff: str | None = None
+    elapsed_ms: float = 0.0
+    backend: str = "python"
 
 
 @dataclass
@@ -504,39 +508,108 @@ def active_backend() -> str:
     return "rust" if find_rust_agent_bin() is not None else "python"
 
 
+class RustAgentDaemon:
+    """Persistent JSON-lines subprocess wrapping ``colabridge-agent serve``."""
+
+    def __init__(self, binary: Path) -> None:
+        self.binary = binary
+        self._lock = threading.Lock()
+        self._proc: subprocess.Popen[str] | None = None
+
+    def _ensure_started(self) -> subprocess.Popen[str]:
+        if self._proc is not None and self._proc.poll() is None:
+            return self._proc
+        self._proc = subprocess.Popen(
+            [str(self.binary), "serve"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            bufsize=1,
+        )
+        return self._proc
+
+    def execute(
+        self, name: str, arguments: dict[str, Any], context: WorkspaceContext
+    ) -> ToolResult | None:
+        payload = json.dumps({"tool": name, "root": str(context.root), "args": arguments})
+        with self._lock:
+            for _attempt in range(2):
+                try:
+                    proc = self._ensure_started()
+                    if proc.stdin is None or proc.stdout is None:
+                        self.close()
+                        continue
+                    t0 = time.perf_counter()
+                    proc.stdin.write(payload + "\n")
+                    proc.stdin.flush()
+                    line = proc.stdout.readline()
+                    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+                    if not line:
+                        self.close()
+                        continue
+                    data = json.loads(line)
+                    if not isinstance(data, dict) or "ok" not in data:
+                        return None
+                    diff_val = data.get("diff")
+                    return ToolResult(
+                        ok=bool(data.get("ok")),
+                        output=str(data.get("output") or ""),
+                        summary=str(data.get("summary") or ""),
+                        diff=str(diff_val) if isinstance(diff_val, str) else None,
+                        elapsed_ms=elapsed_ms,
+                        backend="rust",
+                    )
+                except (OSError, json.JSONDecodeError, ValueError):
+                    self.close()
+        return None
+
+    def close(self) -> None:
+        proc, self._proc = self._proc, None
+        if proc is None:
+            return
+        try:
+            if proc.stdin is not None:
+                proc.stdin.close()
+            proc.terminate()
+            proc.wait(timeout=1.0)
+        except Exception:  # noqa: BLE001 - best-effort daemon teardown
+            try:
+                proc.kill()
+            except Exception:  # noqa: BLE001
+                pass
+
+
+_RUST_DAEMON: RustAgentDaemon | None = None
+_DAEMON_LOCK = threading.Lock()
+
+
+def _get_rust_daemon(binary: Path) -> RustAgentDaemon:
+    global _RUST_DAEMON
+    with _DAEMON_LOCK:
+        if _RUST_DAEMON is None or _RUST_DAEMON.binary != binary:
+            if _RUST_DAEMON is not None:
+                _RUST_DAEMON.close()
+            _RUST_DAEMON = RustAgentDaemon(binary)
+        return _RUST_DAEMON
+
+
+def close_rust_daemon() -> None:
+    """Stop the shared persistent Rust tool engine daemon if running."""
+    global _RUST_DAEMON
+    with _DAEMON_LOCK:
+        daemon, _RUST_DAEMON = _RUST_DAEMON, None
+    if daemon is not None:
+        daemon.close()
+
+
 def _execute_via_rust(
     binary: Path,
     name: str,
     arguments: dict[str, Any],
     context: WorkspaceContext,
 ) -> ToolResult | None:
-    payload = json.dumps({"tool": name, "root": str(context.root), "args": arguments})
-    try:
-        proc = subprocess.run(
-            [str(binary), "exec"],
-            input=payload,
-            capture_output=True,
-            text=True,
-            timeout=MAX_COMMAND_TIMEOUT + 10.0,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    if proc.returncode != 0 or not proc.stdout.strip():
-        return None
-    try:
-        data = json.loads(proc.stdout.strip().splitlines()[-1])
-    except json.JSONDecodeError:
-        return None
-    if not isinstance(data, dict) or "ok" not in data:
-        return None
-    diff_val = data.get("diff")
-    return ToolResult(
-        ok=bool(data.get("ok")),
-        output=str(data.get("output") or ""),
-        summary=str(data.get("summary") or ""),
-        diff=str(diff_val) if isinstance(diff_val, str) else None,
-    )
+    return _get_rust_daemon(binary).execute(name, arguments, context)
 
 
 def execute_tool(
@@ -547,7 +620,7 @@ def execute_tool(
     registry: dict[str, ToolSpec] = TOOL_MAP,
     use_rust: bool = True,
 ) -> ToolResult:
-    """Execute a registered tool by name, preferring the Rust engine when available."""
+    """Execute a registered tool by name, preferring the Rust daemon when available."""
     spec = registry.get(name)
     if spec is None:
         return ToolResult(False, f"Unknown tool: {name}", "unknown tool")
@@ -557,7 +630,24 @@ def execute_tool(
             rust_result = _execute_via_rust(binary, name, arguments, context)
             if rust_result is not None:
                 return rust_result
+    t0 = time.perf_counter()
     try:
-        return spec.handler(context, arguments)
+        res = spec.handler(context, arguments)
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        return ToolResult(
+            ok=res.ok,
+            output=res.output,
+            summary=res.summary,
+            diff=res.diff,
+            elapsed_ms=elapsed_ms,
+            backend="python",
+        )
     except Exception as exc:  # noqa: BLE001 - return tool errors back to the model
-        return ToolResult(False, f"Tool error ({type(exc).__name__}): {exc}", "error")
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        return ToolResult(
+            False,
+            f"Tool error ({type(exc).__name__}): {exc}",
+            "error",
+            elapsed_ms=elapsed_ms,
+            backend="python",
+        )

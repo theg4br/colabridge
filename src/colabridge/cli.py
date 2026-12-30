@@ -113,10 +113,29 @@ def _main_callback(
 ) -> None:
     """colabridge: Colab GPU models behind a local OpenAI-compatible endpoint."""
     if ctx.invoked_subcommand is None:
+        env_host = os.environ.get("COLABRIDGE_HOST")
+        env_password = os.environ.get("COLABRIDGE_PASSWORD")
+        env_gpu = os.environ.get("COLABRIDGE_GPU")
+        if not (env_host or env_password or env_gpu):
+            active = load_session()
+            if (
+                active
+                and active.get("base_url")
+                and active.get("api_key")
+                and sys.stdin.isatty()
+                and sys.stdout.isatty()
+            ):
+                _start_chat(
+                    str(active["base_url"]),
+                    str(active["api_key"]),
+                    str(active.get("served_model_name") or active.get("model") or ""),
+                    session=active,
+                )
+                return
         _run_start(
-            host=os.environ.get("COLABRIDGE_HOST"),
-            password=os.environ.get("COLABRIDGE_PASSWORD"),
-            gpu=os.environ.get("COLABRIDGE_GPU"),
+            host=env_host,
+            password=env_password,
+            gpu=env_gpu,
         )
 
 
