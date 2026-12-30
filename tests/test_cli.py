@@ -823,7 +823,8 @@ def test_auth_client_secrets_file_and_env_values(
     assert logins[-1].project_id == "env-proj"
 
 
-def test_auth_missing_setup_non_interactive_fails() -> None:
+def test_auth_missing_setup_non_interactive_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(cli, "discover_client_secrets_file", lambda: None)
     result = runner.invoke(cli.app, ["auth"])
     # CliRunner is not a TTY, so missing flags/config must fail with guidance instead of hanging.
     assert result.exit_code == 1
@@ -831,6 +832,48 @@ def test_auth_missing_setup_non_interactive_fails() -> None:
     assert "Missing Google OAuth setup" in output
     assert "client_id, client_secret, project_id" in output
     assert "COLABRIDGE_GOOGLE_CLIENT_ID" in output
+
+
+def test_login_auto_discovers_and_logout_revokes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    secret_file = tmp_path / "client_secret_demo.json"
+    secret_file.write_text(
+        json.dumps(
+            {
+                "installed": {
+                    "client_id": "demo-id",
+                    "client_secret": "demo-secret",
+                    "project_id": "demo-proj",
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(cli, "discover_client_secrets_file", lambda: secret_file)
+    ensured: list[bool] = []
+    monkeypatch.setattr(
+        cli,
+        "ensure_google_auth",
+        lambda **kwargs: (ensured.append(True) or "tok-123"),
+    )
+    res_login = runner.invoke(cli.app, ["login", "--no-browser"])
+    assert res_login.exit_code == 0, _out(res_login)
+    assert ensured == [True]
+    assert "Auto-imported Google OAuth client" in _out(res_login)
+    assert "demo-proj" in _out(res_login)
+
+    revoked: list[tuple[bool, bool]] = []
+    monkeypatch.setattr(
+        cli,
+        "logout_google",
+        lambda **kwargs: (
+            revoked.append((bool(kwargs.get("revoke")), bool(kwargs.get("clear_client")))) or True
+        ),
+    )
+    res_logout = runner.invoke(cli.app, ["logout", "--all"])
+    assert res_logout.exit_code == 0, _out(res_logout)
+    assert revoked == [(True, True)]
 
 
 def test_auth_status_signed_in_logout_and_conflicting_flags(

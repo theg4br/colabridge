@@ -36,6 +36,9 @@ from .config import (
 from .doctor import format_doctor_report, has_failures, run_doctor
 from .errors import ColabridgeError
 from .google_auth import (
+    COLAB_API_CONSOLE_URL,
+    OAUTH_CLIENTS_CONSOLE_URL,
+    discover_client_secrets_file,
     ensure_google_auth,
     load_oauth_client_config,
     login_oauth,
@@ -44,6 +47,7 @@ from .google_auth import (
     oauth_status,
     read_client_secrets_file,
     save_oauth_client_config,
+    watch_for_client_secrets,
 )
 from .notebook import write_notebook
 from .remote import logs_command
@@ -535,6 +539,98 @@ def start(
     )
 
 
+def _auto_import_client_secrets(emit: Callable[[str], None]) -> bool:
+    """Auto-discover and save a Google OAuth client JSON from common folders."""
+    found = discover_client_secrets_file()
+    if found is None:
+        return False
+    parsed = read_client_secrets_file(found)
+    save_oauth_client_config(parsed)
+    emit(f"Auto-imported Google OAuth client from {found} (project {parsed.get('project_id')}).")
+    return True
+
+
+@app.command()
+@handle_errors
+def login(
+    force: bool = typer.Option(
+        False, "--force", help="Force a fresh browser sign-in even if already signed in."
+    ),
+    no_browser: bool = typer.Option(
+        False,
+        "--no-browser",
+        help="Print URLs instead of opening a browser automatically.",
+    ),
+) -> None:
+    """One-step Google sign-in (auto-detects OAuth JSON and refreshes silently)."""
+    open_browser = (lambda url: False) if no_browser else webbrowser.open
+    config = load_oauth_client_config()
+    if config is None:
+        _auto_import_client_secrets(typer.echo)
+        config = load_oauth_client_config()
+    if config is None:
+        if not (sys.stdin.isatty() and sys.stdout.isatty()):
+            raise ColabridgeError(
+                "No Google OAuth client configured and no client_secret_*.json found. "
+                "Place client_secret_*.json in ~/Downloads or run 'colabridge auth'."
+            )
+        typer.echo("One-time Google Cloud setup needed (no client_secret_*.json found):")
+        typer.echo(f"  1. Enable Colab API:   {COLAB_API_CONSOLE_URL}")
+        typer.echo(f"  2. Create Desktop app: {OAUTH_CLIENTS_CONSOLE_URL}")
+        typer.echo("     Download the JSON file to ~/Downloads — colabridge will detect it.")
+        if not no_browser:
+            try:
+                open_browser(COLAB_API_CONSOLE_URL)
+                open_browser(OAUTH_CLIENTS_CONSOLE_URL)
+            except Exception:  # noqa: BLE001 - printed URLs remain usable
+                pass
+        watched = watch_for_client_secrets(timeout=120.0, emit=typer.echo)
+        if watched is not None:
+            parsed = read_client_secrets_file(watched)
+            save_oauth_client_config(parsed)
+            typer.echo(f"Detected and imported {watched}.")
+            config = load_oauth_client_config()
+        else:
+            config = ensure_oauth_client(QuestionaryPrompter(), emit=typer.echo)
+
+    assert config is not None
+    if force:
+        login_oauth(config, emit=typer.echo, open_browser=open_browser)
+    else:
+        ensure_google_auth(interactive=True, emit=typer.echo, open_browser=open_browser)
+    typer.echo(
+        f"Signed in to Google (project {config.project_id}). "
+        f"Token saved to {oauth_token_path()}."
+    )
+
+
+@app.command()
+@handle_errors
+def logout(
+    all_config: bool = typer.Option(
+        False,
+        "--all",
+        help="Also remove saved OAuth client configuration and active session state.",
+    ),
+    no_revoke: bool = typer.Option(
+        False,
+        "--no-revoke",
+        help="Only remove local credentials without revoking the token with Google.",
+    ),
+) -> None:
+    """Sign out of Google (revokes token and clears local credentials)."""
+    removed = logout_google(revoke=not no_revoke, clear_client=all_config)
+    if all_config:
+        clear_session()
+    if removed:
+        if all_config:
+            typer.echo("Signed out and removed saved Google OAuth client configuration.")
+        else:
+            typer.echo("Signed out of Google (saved OAuth client configuration kept).")
+    else:
+        typer.echo("No saved Google sign-in to remove.")
+
+
 @app.command()
 @handle_errors
 def auth(
@@ -577,7 +673,7 @@ def auth(
     if status and logout:
         raise ColabridgeError("Use either --status or --logout, not both.")
     if logout:
-        removed = logout_google()
+        removed = logout_google(revoke=True)
         if removed:
             typer.echo("Signed out of Google (saved OAuth client configuration kept).")
         else:
@@ -612,6 +708,9 @@ def auth(
         save_oauth_client_config(values)
 
     config = load_oauth_client_config()
+    if config is None and client_secrets is None and not (client_id or client_secret or project_id):
+        if _auto_import_client_secrets(typer.echo):
+            config = load_oauth_client_config()
     if config is None:
         missing = [
             field

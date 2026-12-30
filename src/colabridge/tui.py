@@ -21,7 +21,14 @@ from .colab_cloud import (
 )
 from .config import DEFAULT_LOCAL_PORT, DEFAULT_PRESET, DEFAULT_SSH_PORT, PRESETS
 from .errors import ColabridgeError
-from .google_auth import ensure_google_auth, load_oauth_client_config
+from .google_auth import (
+    discover_client_secrets_file,
+    ensure_google_auth,
+    load_oauth_client_config,
+    logout_google,
+    read_client_secrets_file,
+    save_oauth_client_config,
+)
 from .serve import UpOptions, run_up
 from .sessions import (
     ChatSession,
@@ -238,6 +245,38 @@ class _TUIState:
 
         if cmd in ("/exit", "/quit"):
             return "exit"
+        if cmd == "/login":
+            cfg = load_oauth_client_config()
+            if cfg is None:
+                found = discover_client_secrets_file()
+                if found is not None:
+                    parsed = read_client_secrets_file(found)
+                    save_oauth_client_config(parsed)
+                    self.append_note(f"auto-imported OAuth client from {found}", "class:ok")
+                    cfg = load_oauth_client_config()
+            if cfg is None:
+                self.append_note(
+                    "no client_secret_*.json found — run 'colabridge login' once",
+                    "class:amber",
+                )
+                return ""
+            self.append_note("starting Google sign-in in your browser...", "class:muted")
+            try:
+                ensure_google_auth(
+                    interactive=True,
+                    emit=lambda line: self.append_note(line, "class:muted"),
+                )
+                self.append_note(f"signed in to Google (project {cfg.project_id})", "class:ok")
+            except ColabridgeError as exc:
+                self.append_note(str(exc), "class:err")
+            return ""
+        if cmd == "/logout":
+            removed = logout_google(revoke=True)
+            if removed:
+                self.append_note("signed out of Google (token revoked & cleared)", "class:ok")
+            else:
+                self.append_note("no saved Google sign-in to remove", "class:muted")
+            return ""
         if cmd == "/connect":
             self.phase = "pick_model"
             return "pick_model"
@@ -412,6 +451,14 @@ class _TUIState:
                     ("class:muted", "    /status               show session status\n"),
                     ("class:muted", "    /reset                clear history\n"),
                     ("class:muted", "    /connect              switch / reconnect Colab GPU\n"),
+                    (
+                        "class:muted",
+                        "    /login                sign in to Google (auto-detects JSON)\n",
+                    ),
+                    (
+                        "class:muted",
+                        "    /logout               revoke token & sign out of Google\n",
+                    ),
                     ("class:muted", "    /exit                 quit (Ctrl+D)\n"),
                 ]
             )
@@ -531,10 +578,17 @@ def _auto_connect_worker(
     try:
         config = load_oauth_client_config()
         if config is None:
+            found = discover_client_secrets_file()
+            if found is not None:
+                parsed = read_client_secrets_file(found)
+                save_oauth_client_config(parsed)
+                emit(f"Auto-imported OAuth client from {found}.")
+                config = load_oauth_client_config()
+        if config is None:
             raise ColabridgeError(
-                "Google OAuth is not configured. Run 'colabridge auth' first."
+                "No client_secret_*.json found. Run 'colabridge login' once to set up Google OAuth."
             )
-        token = ensure_google_auth(interactive=False, emit=emit)
+        token = ensure_google_auth(interactive=True, emit=emit)
         client = ColabCloudClient(token, config.project_id)
         specs = client.list_runtime_specs()
         eligible = eligible_gpu_specs(specs)
