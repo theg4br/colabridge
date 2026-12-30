@@ -1078,27 +1078,65 @@ def kaggle_auth(
         "--file",
         help="Path to kaggle.json (auto-discovers ~/.kaggle or ~/Downloads if omitted).",
     ),
+    token: Optional[str] = typer.Option(
+        None,
+        "--token",
+        envvar="KAGGLE_API_TOKEN",
+        help="Modern Kaggle Bearer access token (KGAT_...).",
+    ),
+    username: Optional[str] = typer.Option(
+        None,
+        "--username",
+        envvar="KAGGLE_USERNAME",
+        help="Kaggle username (optional with legacy kaggle.json).",
+    ),
     status: bool = typer.Option(False, "--status", help="Show saved Kaggle credential status."),
 ) -> None:
-    """Configure Kaggle API credentials (auto-discovers kaggle.json)."""
+    """Configure Kaggle API credentials (supports KGAT_ tokens and legacy kaggle.json)."""
     if status:
         creds = load_kaggle_credentials()
         if creds is None:
             typer.echo("Kaggle credentials: not configured")
             return
-        typer.echo(f"Kaggle credentials: configured (user {creds.username})")
+        kind = "Bearer token" if creds.is_bearer else "legacy kaggle.json"
+        who = creds.username or "(username auto-detected on connect)"
+        typer.echo(f"Kaggle credentials: configured ({kind}, user {who})")
         return
+    if token and token.strip():
+        from .cloud.kaggle_cloud import KaggleCredentials
+
+        creds = KaggleCredentials(username=(username or "").strip(), token=token.strip())
+        saved = save_kaggle_credentials(creds)
+        typer.echo(f"Saved Kaggle Bearer token to {saved} (0600).")
+        return
+    if username and username.strip():
+        existing = load_kaggle_credentials()
+        if existing is not None:
+            from .cloud.kaggle_cloud import KaggleCredentials
+
+            creds = KaggleCredentials(
+                username=username.strip(), key=existing.key, token=existing.token
+            )
+            saved = save_kaggle_credentials(creds)
+            typer.echo(f"Updated Kaggle username ({creds.username}) in {saved}.")
+            return
     target = credentials_file
     if target is None:
         target = discover_kaggle_credentials_file()
     if target is None:
+        existing = load_kaggle_credentials()
+        if existing is not None and existing.is_bearer:
+            saved = save_kaggle_credentials(existing)
+            typer.echo(f"Imported existing Kaggle Bearer token into {saved} (0600).")
+            return
         raise ColabridgeError(
-            "No kaggle.json found. Download it from https://www.kaggle.com/settings "
-            "(Create New Token) into ~/.kaggle/kaggle.json or ~/Downloads/kaggle.json."
+            "No Kaggle token found. Open https://www.kaggle.com/settings/api — "
+            "either run 'colabridge kaggle auth --token KGAT_...' or click "
+            "'Create Legacy API Key' to download kaggle.json into ~/Downloads."
         )
     creds = read_kaggle_credentials_file(target)
     saved = save_kaggle_credentials(creds)
-    typer.echo(f"Saved Kaggle credentials for {creds.username} to {saved}.")
+    typer.echo(f"Saved Kaggle credentials for {creds.username} to {saved} (0600).")
 
 
 @kaggle_app.command("status")
