@@ -9,11 +9,11 @@ from helpers import FakeBackend
 from typer.testing import CliRunner
 
 from colabridge import __version__, cli
-from colabridge.colab_cloud import CloudConnection, RuntimeInfo, RuntimeSpec
-from colabridge.config import PRESETS
-from colabridge.connection import ParsedConnection
-from colabridge.errors import ColabridgeError
-from colabridge.state import (
+from colabridge.cloud.colab_cloud import CloudConnection, RuntimeInfo, RuntimeSpec
+from colabridge.cloud.connection import ParsedConnection
+from colabridge.core.config import PRESETS
+from colabridge.core.errors import ColabridgeError
+from colabridge.core.state import (
     clear_connection,
     load_connection,
     load_oauth_client,

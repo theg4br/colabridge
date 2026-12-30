@@ -350,6 +350,56 @@ def _tool_run_command(ctx: WorkspaceContext, args: dict[str, Any]) -> ToolResult
     )
 
 
+def _tool_git_status(ctx: WorkspaceContext, args: dict[str, Any]) -> ToolResult:
+    try:
+        completed = subprocess.run(
+            ["git", "status", "--short", "--branch"],
+            cwd=str(ctx.root),
+            capture_output=True,
+            text=True,
+            timeout=15.0,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return ToolResult(False, f"git status failed: {exc}", "git error")
+    body = completed.stdout.rstrip("\n")
+    if completed.stderr:
+        body = f"{body}\n[stderr]\n{completed.stderr.rstrip()}".strip()
+    if completed.returncode == 0:
+        return ToolResult(True, _truncate(body or "(clean working tree)"), "git status")
+    return ToolResult(False, _truncate(body), f"git exit {completed.returncode}")
+
+
+def _tool_git_diff(ctx: WorkspaceContext, args: dict[str, Any]) -> ToolResult:
+    cmd = ["git", "diff"]
+    if bool(args.get("staged")):
+        cmd.append("--staged")
+    if bool(args.get("stat")):
+        cmd.append("--stat")
+    raw_path = args.get("path")
+    if isinstance(raw_path, str) and raw_path.strip():
+        resolved = ctx.resolve_path(raw_path.strip())
+        cmd.extend(["--", ctx.display_path(resolved)])
+    try:
+        completed = subprocess.run(
+            cmd,
+            cwd=str(ctx.root),
+            capture_output=True,
+            text=True,
+            timeout=20.0,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return ToolResult(False, f"git diff failed: {exc}", "git error")
+    body = completed.stdout.rstrip("\n")
+    if completed.stderr:
+        body = f"{body}\n[stderr]\n{completed.stderr.rstrip()}".strip()
+    summary = "git diff --staged" if args.get("staged") else "git diff"
+    if completed.returncode == 0:
+        return ToolResult(True, _truncate(body or "(no diff)"), summary)
+    return ToolResult(False, _truncate(body), f"git exit {completed.returncode}")
+
+
 DEFAULT_TOOLS: tuple[ToolSpec, ...] = (
     ToolSpec(
         name="read_file",
@@ -470,6 +520,27 @@ DEFAULT_TOOLS: tuple[ToolSpec, ...] = (
         requires_approval=True,
         handler=_tool_run_command,
     ),
+    ToolSpec(
+        name="git_status",
+        description="Show concise git status and current branch for the workspace.",
+        parameters={"type": "object", "properties": {}},
+        requires_approval=False,
+        handler=_tool_git_status,
+    ),
+    ToolSpec(
+        name="git_diff",
+        description="Show git diff for the workspace (optionally staged, stat-only, or one path).",
+        parameters={
+            "type": "object",
+            "properties": {
+                "staged": {"type": "boolean", "description": "Show staged diff (--staged)."},
+                "stat": {"type": "boolean", "description": "Show summary diffstat only."},
+                "path": {"type": "string", "description": "Optional workspace-relative path."},
+            },
+        },
+        requires_approval=False,
+        handler=_tool_git_diff,
+    ),
 )
 
 TOOL_MAP: dict[str, ToolSpec] = {tool.name: tool for tool in DEFAULT_TOOLS}
@@ -491,7 +562,7 @@ def find_rust_agent_bin() -> Path | None:
     if which:
         return Path(which)
     repo_release = (
-        Path(__file__).resolve().parents[2]
+        Path(__file__).resolve().parents[3]
         / "crates"
         / "colabridge-agent-rs"
         / "target"

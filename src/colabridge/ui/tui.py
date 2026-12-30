@@ -3,25 +3,13 @@
 from __future__ import annotations
 
 import logging
-import os
-import socket
 import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from .agent import ToolCall, build_agent_system_prompt, run_agent_turn
-from .chat import create_http_client, stream_chat
-from .chat_ui import VALID_MODES, _format_args, _format_ms, compact_messages
-from .colab_cloud import (
-    ColabCloudClient,
-    eligible_gpu_specs,
-    ensure_cloud_connection,
-)
-from .config import DEFAULT_LOCAL_PORT, DEFAULT_PRESET, DEFAULT_SSH_PORT, PRESETS
-from .errors import ColabridgeError
-from .google_auth import (
+from ..auth.google_auth import (
     discover_client_secrets_file,
     ensure_google_auth,
     load_oauth_client_config,
@@ -29,8 +17,11 @@ from .google_auth import (
     read_client_secrets_file,
     save_oauth_client_config,
 )
-from .serve import UpOptions, run_up
-from .sessions import (
+from ..core.config import DEFAULT_PRESET, PRESETS, preset_fits_gpu
+from ..core.errors import ColabridgeError
+from ..harness.agent import ToolCall, build_agent_system_prompt, run_agent_turn
+from ..harness.chat import create_http_client, stream_chat
+from ..harness.sessions import (
     ChatSession,
     create_chat_session,
     delete_chat_session,
@@ -41,8 +32,7 @@ from .sessions import (
     load_workspace_context,
     save_chat_session,
 )
-from .state import load_connection, load_tailscale_config, save_connection
-from .tools import (
+from ..harness.tools import (
     DEFAULT_TOOLS,
     TOOL_MAP,
     ToolResult,
@@ -50,6 +40,9 @@ from .tools import (
     WorkspaceContext,
     close_rust_daemon,
 )
+from .chat_ui import VALID_MODES, _format_args, _format_ms, compact_messages
+from .tui_connect import auto_connect_worker as _auto_connect_worker
+from .tui_connect import pick_local_port as _pick_local_port  # noqa: F401
 
 _WORDMARK = (
     "  █▀▀ █▀█ █   ▄▀█ █▄▄ █▀█ █ █▀▄ █▀▀ █▀▀\n"
@@ -487,7 +480,12 @@ class _TUIState:
                     marker = "▸ " if selected else "  "
                     row_style = "class:brand" if selected else "class:fg"
                     out.append((row_style, f"  {marker}{name:<18}"))
-                    out.append(("class:muted", f" {info.gpu:<16} {info.notes}\n"))
+                    fits = preset_fits_gpu(info, 15.0)
+                    vram_label = f"~{info.vram_gb}GB"
+                    vram_style = "class:muted" if fits else "class:amber"
+                    tag = f" {vram_label:<6}" if fits else f" {vram_label:<6} (needs >15GB)"
+                    out.append((vram_style, tag))
+                    out.append(("class:muted", f"  {info.gpu:<15} {info.notes}\n"))
                 out.extend(
                     [
                         ("class:bg", "\n"),
@@ -550,120 +548,6 @@ def _short_path(path: Path) -> str:
         return "~/" + str(path.resolve().relative_to(home))
     except ValueError:
         return str(path)
-
-
-def _pick_local_port(preferred: int = DEFAULT_LOCAL_PORT) -> int:
-    """Return ``preferred`` if free on 127.0.0.1, else an available ephemeral port."""
-    for candidate in (preferred, 0):
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-            try:
-                sock.bind(("127.0.0.1", candidate))
-                return int(sock.getsockname()[1])
-            except OSError:
-                continue
-    return preferred
-
-
-def _auto_connect_worker(
-    state: _TUIState,
-    preset_name: str,
-    app: Any,
-) -> None:
-    """Provision/reuse Colab GPU, start vLLM, and attach live session in-place."""
-
-    def emit(line: str) -> None:
-        state.push_log(line)
-        app.invalidate()
-
-    try:
-        config = load_oauth_client_config()
-        if config is None:
-            found = discover_client_secrets_file()
-            if found is not None:
-                parsed = read_client_secrets_file(found)
-                save_oauth_client_config(parsed)
-                emit(f"Auto-imported OAuth client from {found}.")
-                config = load_oauth_client_config()
-        if config is None:
-            raise ColabridgeError(
-                "No client_secret_*.json found. Run 'colabridge login' once to set up Google OAuth."
-            )
-        token = ensure_google_auth(interactive=True, emit=emit)
-        client = ColabCloudClient(token, config.project_id)
-        specs = client.list_runtime_specs()
-        eligible = eligible_gpu_specs(specs)
-        if not eligible:
-            raise ColabridgeError("No eligible Colab GPU specs available for your account.")
-        spec = next((s for s in eligible if s.accelerator.upper() == "T4"), eligible[0])
-
-        env_transport = os.environ.get("COLABRIDGE_TRANSPORT", "").strip().lower()
-        env_ts_key = os.environ.get("COLABRIDGE_TAILSCALE_AUTHKEY", "").strip()
-        saved_ts = load_tailscale_config() or {}
-        raw_ts = saved_ts.get("authkey")
-        ts_key = env_ts_key or (
-            raw_ts.strip() if isinstance(raw_ts, str) and raw_ts.strip() else None
-        )
-        use_tailscale = env_transport == "tailscale" or (not env_transport and bool(ts_key))
-
-        if use_tailscale and ts_key:
-            cloud = ensure_cloud_connection(
-                client,
-                spec=spec,
-                transport="tailscale",
-                tailscale_authkey=ts_key,
-                emit=emit,
-            )
-        else:
-            cloud = ensure_cloud_connection(client, spec=spec, emit=emit)
-
-        mode = cloud.connection.transport or (
-            "tailscale" if use_tailscale and ts_key else "cloudflared"
-        )
-        ssh_port = cloud.connection.ssh_port or DEFAULT_SSH_PORT
-
-        profile = load_connection() or {}
-        profile.update(
-            {
-                "host": cloud.connection.host,
-                "password": cloud.connection.password,
-                "mode": "cloud",
-                "gpu": cloud.spec.accelerator,
-                "runtime": cloud.runtime.name,
-                "transport": mode,
-                "ssh_port": ssh_port,
-                "preset": preset_name,
-            }
-        )
-        profile.pop("model", None)
-        save_connection(profile)
-
-        options = UpOptions(
-            host=cloud.connection.host,
-            password=cloud.connection.password,
-            preset=preset_name,
-            local_port=_pick_local_port(DEFAULT_LOCAL_PORT),
-            transport=mode,
-            ssh_port=ssh_port,
-        )
-
-        def on_ready(session: dict[str, Any]) -> None:
-            state.mark_connected(session)
-            app.invalidate()
-            state.shutdown_event.wait()
-
-        run_up(
-            options,
-            emit=emit,
-            on_ready=on_ready,
-            wait_forever=lambda: state.shutdown_event.wait(),
-        )
-    except Exception as exc:  # noqa: BLE001
-        if state.shutdown_event.is_set():
-            return
-        with state.lock:
-            state.connect_error = str(exc)
-            state.phase = "error"
-        app.invalidate()
 
 
 def run_fullscreen_tui(

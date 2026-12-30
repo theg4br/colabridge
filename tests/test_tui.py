@@ -2,9 +2,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from colabridge.agent import ToolCall
-from colabridge.tools import ToolResult
-from colabridge.tui import _short_path, _TUIState
+from colabridge.harness.agent import ToolCall
+from colabridge.harness.tools import ToolResult
+from colabridge.ui.tui import _short_path, _TUIState
 
 
 def test_tui_state_phases_and_commands(tmp_path: Path) -> None:
@@ -133,7 +133,7 @@ def test_tui_persistent_sessions_and_context_commands(
 def test_pick_local_port_falls_back_when_busy() -> None:
     import socket
 
-    from colabridge.tui import _pick_local_port
+    from colabridge.ui.tui import _pick_local_port
 
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as busy:
         busy.bind(("127.0.0.1", 0))

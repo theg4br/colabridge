@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from colabridge.notebook import write_notebook
-from colabridge.notebook_template import (
+from colabridge.cloud.notebook import write_notebook
+from colabridge.cloud.notebook_template import (
     CONFIG_END,
     CONFIG_START,
     build_notebook,
@@ -239,7 +239,7 @@ def test_notebook_prints_local_up_command_and_connection_json() -> None:
 
 
 def test_cloud_bootstrap_code_picks_free_port_when_busy() -> None:
-    from colabridge.notebook_template import cloud_bootstrap_code
+    from colabridge.cloud.notebook_template import cloud_bootstrap_code
 
     code = cloud_bootstrap_code(ssh_port=2222)
     assert "if _port_in_use(SSH_PORT):" in code
@@ -248,7 +248,7 @@ def test_cloud_bootstrap_code_picks_free_port_when_busy() -> None:
 
 
 def test_tailscale_bootstrap_code_compiles_and_cleans_authkey() -> None:
-    from colabridge.notebook_template import tailscale_bootstrap_code
+    from colabridge.cloud.notebook_template import tailscale_bootstrap_code
 
     code = tailscale_bootstrap_code("tskey-auth-example", ssh_port=2223, hostname="colab-test")
     compile(code, "<tailscale_bootstrap>", "exec")

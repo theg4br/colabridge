@@ -8,14 +8,21 @@ import sys
 from dataclasses import dataclass
 from typing import Any, Callable, Protocol
 
-from .cloudflared import normalize_tunnel_host
-from .colab_cloud import (
+from ..auth.google_auth import (
+    OAuthClientConfig,
+    ensure_google_auth,
+    load_oauth_client_config,
+    oauth_client_values,
+    save_oauth_client_config,
+)
+from ..cloud.colab_cloud import (
     ColabCloudClient,
     eligible_gpu_specs,
     ensure_cloud_connection,
     resolve_runtime_spec,
 )
-from .config import (
+from ..cloud.connection import ParsedConnection, parse_connection_text
+from ..core.config import (
     DEFAULT_GPU_MEMORY_UTILIZATION,
     DEFAULT_LOCAL_PORT,
     DEFAULT_PRESET,
@@ -25,17 +32,10 @@ from .config import (
     PRESETS,
     resolve_model,
 )
-from .connection import ParsedConnection, parse_connection_text
-from .errors import ColabridgeError
-from .google_auth import (
-    OAuthClientConfig,
-    ensure_google_auth,
-    load_oauth_client_config,
-    oauth_client_values,
-    save_oauth_client_config,
-)
-from .serve import UpOptions, run_up
-from .state import load_connection, load_tailscale_config, save_connection
+from ..core.errors import ColabridgeError
+from ..core.state import load_connection, load_tailscale_config, save_connection
+from ..tunnel.cloudflared import normalize_tunnel_host
+from ..tunnel.serve import UpOptions, run_up
 
 Emit = Callable[[str], None]
 
@@ -560,7 +560,7 @@ def choose_runtime(
 
 
 def _default_chat_launcher(session: dict[str, Any]) -> None:
-    from .chat import run_chat
+    from ..harness.chat import run_chat
 
     run_chat(
         session["base_url"],

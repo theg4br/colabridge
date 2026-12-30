@@ -8,7 +8,7 @@ import threading
 from contextlib import suppress
 from typing import Any, Callable
 
-from .errors import ColabridgeError
+from ..core.errors import ColabridgeError
 
 _CHUNK_SIZE = 65536
 

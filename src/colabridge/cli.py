@@ -14,28 +14,7 @@ from typing import Any, Callable, List, Optional
 import typer
 
 from . import __version__
-from .chat import run_prompt, run_repl
-from .chat_ui import run_terminal_chat
-from .cloudflared import ensure_cloudflared, normalize_tunnel_host
-from .colab_cloud import (
-    CloudConnection,
-    ColabCloudClient,
-    eligible_gpu_specs,
-    ensure_cloud_connection,
-)
-from .config import (
-    DEFAULT_GPU_MEMORY_UTILIZATION,
-    DEFAULT_LOCAL_PORT,
-    DEFAULT_PRESET,
-    DEFAULT_REMOTE_DIR,
-    DEFAULT_REMOTE_PORT,
-    DEFAULT_SSH_PORT,
-    DEFAULT_STARTUP_TIMEOUT,
-    PRESETS,
-)
-from .doctor import format_doctor_report, has_failures, run_doctor
-from .errors import ColabridgeError
-from .google_auth import (
+from .auth.google_auth import (
     COLAB_API_CONSOLE_URL,
     OAUTH_CLIENTS_CONSOLE_URL,
     discover_client_secrets_file,
@@ -49,17 +28,27 @@ from .google_auth import (
     save_oauth_client_config,
     watch_for_client_secrets,
 )
-from .notebook import write_notebook
-from .remote import logs_command
-from .serve import (
-    UpOptions,
-    get_status,
-    install_only,
-    run_up,
-    stop_remote_server,
+from .cloud.colab_cloud import (
+    CloudConnection,
+    ColabCloudClient,
+    eligible_gpu_specs,
+    ensure_cloud_connection,
 )
-from .ssh import ParamikoSSH, SSHBackend
-from .state import (
+from .cloud.notebook import write_notebook
+from .cloud.remote import logs_command
+from .core.config import (
+    DEFAULT_GPU_MEMORY_UTILIZATION,
+    DEFAULT_LOCAL_PORT,
+    DEFAULT_PRESET,
+    DEFAULT_REMOTE_DIR,
+    DEFAULT_REMOTE_PORT,
+    DEFAULT_SSH_PORT,
+    DEFAULT_STARTUP_TIMEOUT,
+    PRESETS,
+)
+from .core.doctor import format_doctor_report, has_failures, run_doctor
+from .core.errors import ColabridgeError
+from .core.state import (
     clear_session,
     load_connection,
     load_session,
@@ -68,8 +57,19 @@ from .state import (
     save_connection,
     save_tailscale_config,
 )
-from .tui import run_fullscreen_tui
-from .wizard import QuestionaryPrompter, ensure_oauth_client, run_wizard
+from .harness.chat import run_prompt, run_repl
+from .tunnel.cloudflared import ensure_cloudflared, normalize_tunnel_host
+from .tunnel.serve import (
+    UpOptions,
+    get_status,
+    install_only,
+    run_up,
+    stop_remote_server,
+)
+from .tunnel.ssh import ParamikoSSH, SSHBackend
+from .ui.chat_ui import run_terminal_chat
+from .ui.tui import run_fullscreen_tui
+from .ui.wizard import QuestionaryPrompter, ensure_oauth_client, run_wizard
 
 app = typer.Typer(
     add_completion=False,
@@ -126,12 +126,44 @@ def _main_callback(
         "--no-dir",
         help="Start without a workspace directory (pure chat mode, no file tools).",
     ),
+    base_url: Optional[str] = typer.Option(
+        None,
+        "--base-url",
+        envvar="COLABRIDGE_BASE_URL",
+        help="Connect directly to any OpenAI-compatible endpoint (fallback if Colab quota ends).",
+    ),
+    api_key: Optional[str] = typer.Option(
+        None,
+        "--api-key",
+        envvar="COLABRIDGE_API_KEY",
+        help="API key for --base-url (defaults to 'local' for Ollama/vLLM).",
+    ),
+    model: Optional[str] = typer.Option(
+        None,
+        "--model",
+        envvar="COLABRIDGE_MODEL",
+        help="Model ID to use with --base-url.",
+    ),
 ) -> None:
     """colabridge: Colab GPU models behind a local OpenAI-compatible endpoint."""
     if ctx.invoked_subcommand is None:
         if workspace_dir is not None and not workspace_dir.expanduser().is_dir():
             typer.echo(f"Error: Not a directory: {workspace_dir}", err=True)
             raise typer.Exit(code=1)
+        if base_url and base_url.strip():
+            resolved_ws = (
+                None
+                if no_dir
+                else (workspace_dir.expanduser() if workspace_dir else None)
+            )
+            run_fullscreen_tui(
+                base_url.strip(),
+                (api_key or "local").strip(),
+                (model or "default").strip(),
+                workspace=resolved_ws,
+                no_dir=no_dir,
+            )
+            return
         env_host = os.environ.get("COLABRIDGE_HOST")
         env_password = os.environ.get("COLABRIDGE_PASSWORD")
         env_gpu = os.environ.get("COLABRIDGE_GPU")

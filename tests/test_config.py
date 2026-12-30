@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from colabridge.config import (
+from colabridge.core.config import (
     API_KEY_PREFIX,
     DEFAULT_PRESET,
     PRESETS,
@@ -13,7 +13,7 @@ from colabridge.config import (
     get_data_dir,
     resolve_model,
 )
-from colabridge.errors import ColabridgeError
+from colabridge.core.errors import ColabridgeError
 
 
 def test_resolve_model_defaults_to_preset() -> None:
@@ -73,3 +73,11 @@ def test_config_and_data_dir_xdg_defaults(monkeypatch: pytest.MonkeyPatch, tmp_p
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg-data"))
     assert get_config_dir() == tmp_path / "xdg-config" / "colabridge"
     assert get_data_dir() == tmp_path / "xdg-data" / "colabridge"
+
+
+def test_preset_fits_gpu_vram_check() -> None:
+    from colabridge.core.config import PRESETS, preset_fits_gpu
+
+    assert preset_fits_gpu(PRESETS["qwen2.5-3b"], 15.0) is True
+    assert preset_fits_gpu(PRESETS["qwen2.5-7b"], 15.0) is False
+    assert preset_fits_gpu(PRESETS["qwen2.5-7b"], 24.0) is True

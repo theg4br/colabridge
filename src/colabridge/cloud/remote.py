@@ -7,7 +7,7 @@ import json
 import shlex
 from dataclasses import dataclass, field
 
-from .config import DEFAULT_REMOTE_DIR
+from ..core.config import DEFAULT_REMOTE_DIR
 
 DRIVE_CACHE_ROOT = "/content/drive/MyDrive/colabridge/cache"
 
