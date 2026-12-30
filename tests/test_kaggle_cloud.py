@@ -146,3 +146,36 @@ def test_kaggle_bearer_token_auto_resolves_username() -> None:
         client = KaggleCloudClient(creds, http_client=http)
         assert client.resolve_username() == "theg4br"
     assert seen_auth == ["Bearer KGAT_demo_token"]
+
+
+def test_wait_for_kaggle_connection_tailscale_fast_path() -> None:
+    from colabridge.cloud.kaggle_cloud import wait_for_kaggle_connection
+
+    logs: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/kernels/status"):
+            return httpx.Response(200, json={"status": "queued"})
+        if request.url.path.endswith("/kernels/output"):
+            return httpx.Response(200, json={"log": ""})
+        return httpx.Response(404)
+
+    creds = KaggleCredentials(username="theg4br", token="KGAT_demo")
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http:
+        client = KaggleCloudClient(creds, http_client=http)
+        conn = wait_for_kaggle_connection(
+            client,
+            "theg4br/colabridge-gpu-bridge",
+            poll_interval=0.01,
+            timeout=2.0,
+            emit=logs.append,
+            tailscale_hostname="colabridge-kaggle-abcd",
+            session_password="pw-123",
+            ssh_port=2223,
+            peer_lookup=lambda h: "100.77.88.99" if h == "colabridge-kaggle-abcd" else None,
+        )
+    assert conn.host == "100.77.88.99"
+    assert conn.password == "pw-123"
+    assert conn.transport == "tailscale"
+    assert any("queued (waiting for a free GPU...)" in line for line in logs)
+    assert any("100.77.88.99" in line for line in logs)
