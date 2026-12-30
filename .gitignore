@@ -7,6 +7,9 @@ dist/
 .venv/
 venv/
 
+# Rust
+target/
+
 # Tooling
 .pytest_cache/
 .coverage
@@ -26,3 +29,6 @@ colabridge.local.ipynb
 .DS_Store
 .idea/
 .vscode/
+
+# Local agent instructions
+AGENTS.md
