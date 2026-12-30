@@ -91,6 +91,7 @@ class _TUIState:
         self.connect_logs: list[str] = []
         self.connect_error: str = ""
         self.selected_preset: str = DEFAULT_PRESET
+        self.provider: str = "colab"
         self.shutdown_event = threading.Event()
         self.chat_session: ChatSession = create_chat_session(
             model=model,
@@ -464,15 +465,19 @@ class _TUIState:
             if self.phase == "welcome":
                 return [
                     ("class:brand", _WORDMARK + "\n\n"),
-                    ("class:dim", "  No Colab GPU connected yet.\n\n"),
+                    ("class:dim", "  No GPU connected yet.\n\n"),
                     ("class:brand", "  [Enter]"),
                     ("class:fg", "  Connect to Colab\n"),
+                    ("class:ok", "  [k]    "),
+                    ("class:fg", "  Connect to Kaggle (2x T4 / P100 free)\n"),
                     ("class:muted", "  [q]      Quit\n"),
                 ]
             if self.phase == "pick_model":
+                provider_label = "Kaggle" if self.provider == "kaggle" else "Colab"
+                avail_vram = 30.0 if self.provider == "kaggle" else 15.0
                 out: list[tuple[str, str]] = [
                     ("class:brand", _WORDMARK + "\n\n"),
-                    ("class:fg", "  Choose a model to run on Colab:\n\n"),
+                    ("class:fg", f"  Choose a model to run on {provider_label}:\n\n"),
                 ]
                 for idx, name in enumerate(_PRESET_LIST):
                     info = PRESETS[name]
@@ -480,10 +485,14 @@ class _TUIState:
                     marker = "▸ " if selected else "  "
                     row_style = "class:brand" if selected else "class:fg"
                     out.append((row_style, f"  {marker}{name:<18}"))
-                    fits = preset_fits_gpu(info, 15.0)
+                    fits = preset_fits_gpu(info, avail_vram)
                     vram_label = f"~{info.vram_gb}GB"
                     vram_style = "class:muted" if fits else "class:amber"
-                    tag = f" {vram_label:<6}" if fits else f" {vram_label:<6} (needs >15GB)"
+                    tag = (
+                        f" {vram_label:<6}"
+                        if fits
+                        else f" {vram_label:<6} (needs >{int(avail_vram)}GB)"
+                    )
                     out.append((vram_style, tag))
                     out.append(("class:muted", f"  {info.gpu:<15} {info.notes}\n"))
                 out.extend(
@@ -654,7 +663,7 @@ def run_fullscreen_tui(
 
     def _status_right() -> list[tuple[str, str]]:
         if state.phase == "welcome":
-            return [("class:statusbar", "Enter connect  ·  q quit ")]
+            return [("class:statusbar", "Enter colab  ·  k kaggle  ·  q quit ")]
         if state.phase == "pick_model":
             return [("class:statusbar", "↑/↓ choose  ·  Enter start  ·  Esc back ")]
         if state.phase == "connecting":
@@ -847,6 +856,13 @@ def run_fullscreen_tui(
 
     @kb.add("enter", filter=is_welcome)
     def _handle_welcome_enter(event: Any) -> None:
+        state.provider = "colab"
+        state.phase = "pick_model"
+        event.app.invalidate()
+
+    @kb.add("k", filter=is_welcome)
+    def _handle_welcome_kaggle(event: Any) -> None:
+        state.provider = "kaggle"
         state.phase = "pick_model"
         event.app.invalidate()
 
