@@ -433,13 +433,26 @@ class KaggleCloudClient:
     def push_kernel(self, metadata: dict[str, Any], notebook: dict[str, Any]) -> str:
         """Push a GPU notebook kernel to Kaggle and return its ``user/slug`` ref."""
         payload = {
-            **metadata,
+            "slug": metadata["id"],
+            "newTitle": metadata.get("title", "colabridge GPU Bridge"),
             "text": json.dumps(notebook),
+            "language": metadata.get("language", "python"),
+            "kernelType": metadata.get("kernel_type", "notebook"),
+            "isPrivate": bool(metadata.get("is_private", True)),
+            "enableGpu": bool(metadata.get("enable_gpu", True)),
+            "enableInternet": bool(metadata.get("enable_internet", True)),
+            "datasetDataSources": list(metadata.get("dataset_sources") or []),
+            "competitionDataSources": list(metadata.get("competition_sources") or []),
+            "kernelDataSources": list(metadata.get("kernel_sources") or []),
+            "categoryIds": [],
         }
         data = self._request("POST", "/kernels/push", json_body=payload)
         if data.get("error"):
             raise ColabridgeError(f"Kaggle kernel push failed: {data['error']}")
-        ref = str(data.get("ref") or metadata.get("id") or "").strip()
+        raw_ref = str(data.get("ref") or metadata.get("id") or "").strip()
+        if raw_ref.startswith("/code/"):
+            raw_ref = raw_ref[len("/code/") :]
+        ref = raw_ref.strip("/")
         if not ref:
             raise ColabridgeError("Kaggle kernel push did not return a kernel ref.")
         return ref
@@ -464,7 +477,11 @@ class KaggleCloudClient:
 
 
 def _split_ref(ref: str) -> tuple[str, str]:
-    parts = (ref or "").strip().split("/")
+    cleaned = (ref or "").strip()
+    if cleaned.startswith("/code/"):
+        cleaned = cleaned[len("/code/") :]
+    cleaned = cleaned.strip("/")
+    parts = cleaned.split("/")
     if len(parts) != 2 or not parts[0] or not parts[1]:
         raise ColabridgeError(f"Invalid Kaggle kernel ref {ref!r}; expected 'username/slug'.")
     return parts[0], parts[1]
