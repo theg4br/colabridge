@@ -128,3 +128,21 @@ def test_kaggle_client_push_and_provision() -> None:
         "/api/v1/kernels/status",
         "/api/v1/kernels/output",
     ]
+
+
+def test_kaggle_bearer_token_auto_resolves_username() -> None:
+    seen_auth: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_auth.append(request.headers.get("Authorization", ""))
+        if request.url.path.endswith("/kernels/list"):
+            assert request.url.params.get("group") == "profile"
+            return httpx.Response(200, json=[{"ref": "theg4br/demo-nb"}])
+        return httpx.Response(404)
+
+    creds = KaggleCredentials(username="", token="KGAT_demo_token")
+    assert creds.is_bearer is True
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http:
+        client = KaggleCloudClient(creds, http_client=http)
+        assert client.resolve_username() == "theg4br"
+    assert seen_auth == ["Bearer KGAT_demo_token"]
