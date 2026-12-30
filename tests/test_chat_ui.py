@@ -344,3 +344,19 @@ def test_terminal_chat_agent_commands_and_tool_cards(tmp_path: Any) -> None:
     assert "Switched to mode: auto" in output
     assert "demo.txt" in output
     assert "It says hello world." in output
+
+
+def test_compact_messages_trims_older_tool_outputs() -> None:
+    long_output = "line\n" * 100
+    messages = [
+        {"role": "system", "content": "sys"},
+        {"role": "tool", "tool_call_id": "1", "content": long_output},
+        {"role": "tool", "tool_call_id": "2", "content": long_output},
+        {"role": "tool", "tool_call_id": "3", "content": long_output},
+    ]
+    saved = chat_ui.compact_messages(messages, keep_last_tools=2)
+    assert saved > 0
+    assert "[compacted by /compact]" in messages[1]["content"]
+    assert messages[2]["content"] == long_output
+    assert messages[3]["content"] == long_output
+    assert chat_ui.compact_messages(messages, keep_last_tools=2) == 0

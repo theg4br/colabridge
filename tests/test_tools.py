@@ -164,3 +164,21 @@ def test_python_fallback_and_rust_bridge(tmp_path: Path) -> None:
         assert edited.ok is True
         assert "(+1 -1)" in edited.summary
         assert (tmp_path / "x.py").read_text(encoding="utf-8") == "val = 99\n"
+
+
+def test_rust_daemon_reuses_process_and_reports_timing(tmp_path: Path) -> None:
+    from colabridge.tools import close_rust_daemon, find_rust_agent_bin
+
+    if find_rust_agent_bin() is None:
+        pytest.skip("Rust binary not built")
+    (tmp_path / "a.txt").write_text("hello\n", encoding="utf-8")
+    ctx = WorkspaceContext(tmp_path)
+    try:
+        r1 = execute_tool("read_file", {"path": "a.txt"}, ctx, use_rust=True)
+        r2 = execute_tool("read_file", {"path": "a.txt"}, ctx, use_rust=True)
+        assert r1.ok and r2.ok
+        assert r1.backend == "rust"
+        assert r2.backend == "rust"
+        assert r1.elapsed_ms > 0.0
+    finally:
+        close_rust_daemon()

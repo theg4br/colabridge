@@ -33,6 +33,7 @@ traversal outside the workspace.
 - `/tools` — list available tools and approval policy
 - `/cwd [path]` — show or change the workspace directory
 - `/status` — show model, endpoint, workspace, mode, GPU, and turns
+- `/compact` — trim older tool outputs to free GPU context window
 - `/reset` / `/clear` — clear conversation history
 - `/help` — show commands and keybindings
 - `/exit` / `/quit` — exit the UI
