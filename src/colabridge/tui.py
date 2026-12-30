@@ -1,7 +1,8 @@
-"""Full-screen pure-black interactive TUI for colabridge."""
+"""Full-screen pure-black interactive TUI for colabridge (never leaves the screen)."""
 
 from __future__ import annotations
 
+import os
 import threading
 import time
 from collections.abc import Callable
@@ -11,7 +12,16 @@ from typing import Any
 from .agent import ToolCall, build_agent_system_prompt, run_agent_turn
 from .chat import create_http_client, stream_chat
 from .chat_ui import VALID_MODES, _format_args, _format_ms, compact_messages
+from .colab_cloud import (
+    ColabCloudClient,
+    eligible_gpu_specs,
+    ensure_cloud_connection,
+)
+from .config import DEFAULT_PRESET, DEFAULT_SSH_PORT, PRESETS
 from .errors import ColabridgeError
+from .google_auth import ensure_google_auth, load_oauth_client_config
+from .serve import UpOptions, run_up
+from .state import load_connection, load_tailscale_config, save_connection
 from .tools import (
     DEFAULT_TOOLS,
     TOOL_MAP,
@@ -25,6 +35,8 @@ _WORDMARK = (
     "  █▀▀ █▀█ █   ▄▀█ █▄▄ █▀█ █ █▀▄ █▀▀ █▀▀\n"
     "  █▄▄ █▄█ █▄▄ █▀█ █▄█ █▀▄ █ █▄▀ █▄█ ██▄"
 )
+
+_PRESET_LIST = list(PRESETS.keys())
 
 
 class _TUIState:
@@ -55,13 +67,24 @@ class _TUIState:
         self.pending_approval: tuple[ToolCall, ToolSpec] | None = None
         self.approval_event = threading.Event()
         self.approval_decision: str = "deny"
-        self.connect_requested: bool = False
         self.lock = threading.Lock()
-        self._add_welcome()
+
+        # In-TUI phases: "welcome" | "pick_model" | "connecting" | "error" | "chat"
+        self.phase: str = "chat" if base_url else "welcome"
+        self.picker_index: int = (
+            _PRESET_LIST.index(DEFAULT_PRESET) if DEFAULT_PRESET in _PRESET_LIST else 0
+        )
+        self.connect_logs: list[str] = []
+        self.connect_error: str = ""
+        self.selected_preset: str = DEFAULT_PRESET
+        self.shutdown_event = threading.Event()
+
+        if self.phase == "chat":
+            self._add_chat_welcome()
 
     @property
     def connected(self) -> bool:
-        return bool(self.base_url)
+        return self.phase == "chat" and bool(self.base_url)
 
     def _initial_messages(self) -> list[dict[str, Any]]:
         if self.mode == "chat":
@@ -73,24 +96,43 @@ class _TUIState:
             }
         ]
 
-    def _add_welcome(self) -> None:
+    def _add_chat_welcome(self) -> None:
+        self.entries.clear()
         self.entries.append([("class:brand", _WORDMARK + "\n")])
-        if self.connected:
-            self.entries.append(
-                [
-                    ("class:ok", f"  ● {self.model}\n"),
-                    ("class:muted", f"  {self.context.root}\n"),
-                ]
-            )
-        else:
-            self.entries.append(
-                [
-                    ("class:dim", "  No Colab GPU connected yet.\n\n"),
-                    ("class:brand", "  [Enter]"),
-                    ("class:fg", "  Connect to Colab\n"),
-                    ("class:muted", "  [q]      Quit\n"),
-                ]
-            )
+        self.entries.append(
+            [
+                ("class:ok", f"  ● {self.model}\n"),
+                ("class:muted", f"  {self.context.root}\n"),
+            ]
+        )
+
+    def move_picker(self, delta: int) -> None:
+        count = len(_PRESET_LIST)
+        if count:
+            self.picker_index = (self.picker_index + delta) % count
+
+    def current_preset(self) -> str:
+        return _PRESET_LIST[self.picker_index]
+
+    def push_log(self, line: str) -> None:
+        clean = line.strip()
+        if not clean:
+            return
+        with self.lock:
+            self.connect_logs.append(clean[:120])
+            if len(self.connect_logs) > 12:
+                self.connect_logs = self.connect_logs[-12:]
+
+    def mark_connected(self, session: dict[str, Any]) -> None:
+        with self.lock:
+            self.session = session
+            self.base_url = str(session["base_url"])
+            self.api_key = str(session["api_key"])
+            self.model = str(session.get("served_model_name") or session.get("model") or "")
+            self.phase = "chat"
+            self.connect_error = ""
+            self.messages = self._initial_messages()
+            self._add_chat_welcome()
 
     def append_entry(self, fragments: list[tuple[str, str]]) -> None:
         with self.lock:
@@ -129,7 +171,7 @@ class _TUIState:
         self.append_entry(frags)
 
     def handle_command(self, stripped: str) -> str:
-        """Execute a slash command. Returns '', 'exit', or 'connect'."""
+        """Execute a slash command. Returns '', 'exit', or 'pick_model'."""
         parts = stripped.split(maxsplit=1)
         cmd = parts[0].lower()
         arg = parts[1].strip() if len(parts) > 1 else ""
@@ -137,13 +179,12 @@ class _TUIState:
         if cmd in ("/exit", "/quit"):
             return "exit"
         if cmd == "/connect":
-            self.connect_requested = True
-            return "connect"
+            self.phase = "pick_model"
+            return "pick_model"
         if cmd in ("/reset", "/clear"):
             with self.lock:
                 self.messages = self._initial_messages()
-                self.entries.clear()
-                self._add_welcome()
+                self._add_chat_welcome()
             return ""
         if cmd == "/compact":
             with self.lock:
@@ -216,7 +257,7 @@ class _TUIState:
                     ("class:muted", "    /compact              trim older tool outputs\n"),
                     ("class:muted", "    /status               show session status\n"),
                     ("class:muted", "    /reset                clear history\n"),
-                    ("class:muted", "    /connect              reconnect Colab GPU\n"),
+                    ("class:muted", "    /connect              switch / reconnect Colab GPU\n"),
                     ("class:muted", "    /exit                 quit (Ctrl+D)\n"),
                 ]
             )
@@ -224,9 +265,59 @@ class _TUIState:
         self.append_note(f"unknown command '{cmd}'. type /help", "class:amber")
         return ""
 
-    def render_transcript(self) -> list[tuple[str, str]]:
+    def render_body(self) -> list[tuple[str, str]]:
         with self.lock:
-            out: list[tuple[str, str]] = []
+            if self.phase == "welcome":
+                return [
+                    ("class:brand", _WORDMARK + "\n\n"),
+                    ("class:dim", "  No Colab GPU connected yet.\n\n"),
+                    ("class:brand", "  [Enter]"),
+                    ("class:fg", "  Connect to Colab\n"),
+                    ("class:muted", "  [q]      Quit\n"),
+                ]
+            if self.phase == "pick_model":
+                out: list[tuple[str, str]] = [
+                    ("class:brand", _WORDMARK + "\n\n"),
+                    ("class:fg", "  Choose a model to run on Colab:\n\n"),
+                ]
+                for idx, name in enumerate(_PRESET_LIST):
+                    info = PRESETS[name]
+                    selected = idx == self.picker_index
+                    marker = "▸ " if selected else "  "
+                    row_style = "class:brand" if selected else "class:fg"
+                    out.append((row_style, f"  {marker}{name:<18}"))
+                    out.append(("class:muted", f" {info.gpu:<16} {info.notes}\n"))
+                out.extend(
+                    [
+                        ("class:bg", "\n"),
+                        ("class:muted", "  ↑/↓ choose  ·  Enter start  ·  Esc back\n"),
+                    ]
+                )
+                return out
+            if self.phase == "connecting":
+                out = [
+                    ("class:brand", _WORDMARK + "\n\n"),
+                    ("class:amber", f"  ● Connecting & starting {self.selected_preset}...\n\n"),
+                ]
+                for line in self.connect_logs:
+                    out.append(("class:muted", f"  {line}\n"))
+                out.append(("class:bg", "\n"))
+                out.append(
+                    ("class:dim", "  First-time vLLM install takes a few minutes. Please wait.\n")
+                )
+                return out
+            if self.phase == "error":
+                out = [
+                    ("class:brand", _WORDMARK + "\n\n"),
+                    ("class:err", "  ✗ Connection failed\n\n"),
+                    ("class:fg", f"  {self.connect_error}\n\n"),
+                    ("class:brand", "  [Enter]"),
+                    ("class:fg", "  Try again\n"),
+                    ("class:muted", "  [q]      Quit\n"),
+                ]
+                return out
+
+            out = []
             for idx, entry in enumerate(self.entries):
                 if idx > 0:
                     out.append(("class:bg", "\n"))
@@ -250,6 +341,100 @@ def _short_path(path: Path) -> str:
         return str(path)
 
 
+def _auto_connect_worker(
+    state: _TUIState,
+    preset_name: str,
+    app: Any,
+) -> None:
+    """Provision/reuse Colab GPU, start vLLM, and attach live session in-place."""
+
+    def emit(line: str) -> None:
+        state.push_log(line)
+        app.invalidate()
+
+    try:
+        config = load_oauth_client_config()
+        if config is None:
+            raise ColabridgeError(
+                "Google OAuth is not configured. Run 'colabridge auth' first."
+            )
+        token = ensure_google_auth(interactive=False, emit=emit)
+        client = ColabCloudClient(token, config.project_id)
+        specs = client.list_runtime_specs()
+        eligible = eligible_gpu_specs(specs)
+        if not eligible:
+            raise ColabridgeError("No eligible Colab GPU specs available for your account.")
+        spec = next((s for s in eligible if s.accelerator.upper() == "T4"), eligible[0])
+
+        env_transport = os.environ.get("COLABRIDGE_TRANSPORT", "").strip().lower()
+        env_ts_key = os.environ.get("COLABRIDGE_TAILSCALE_AUTHKEY", "").strip()
+        saved_ts = load_tailscale_config() or {}
+        raw_ts = saved_ts.get("authkey")
+        ts_key = env_ts_key or (
+            raw_ts.strip() if isinstance(raw_ts, str) and raw_ts.strip() else None
+        )
+        use_tailscale = env_transport == "tailscale" or (not env_transport and bool(ts_key))
+
+        if use_tailscale and ts_key:
+            cloud = ensure_cloud_connection(
+                client,
+                spec=spec,
+                transport="tailscale",
+                tailscale_authkey=ts_key,
+                emit=emit,
+            )
+        else:
+            cloud = ensure_cloud_connection(client, spec=spec, emit=emit)
+
+        mode = cloud.connection.transport or (
+            "tailscale" if use_tailscale and ts_key else "cloudflared"
+        )
+        ssh_port = cloud.connection.ssh_port or DEFAULT_SSH_PORT
+
+        profile = load_connection() or {}
+        profile.update(
+            {
+                "host": cloud.connection.host,
+                "password": cloud.connection.password,
+                "mode": "cloud",
+                "gpu": cloud.spec.accelerator,
+                "runtime": cloud.runtime.name,
+                "transport": mode,
+                "ssh_port": ssh_port,
+                "preset": preset_name,
+            }
+        )
+        profile.pop("model", None)
+        save_connection(profile)
+
+        options = UpOptions(
+            host=cloud.connection.host,
+            password=cloud.connection.password,
+            preset=preset_name,
+            transport=mode,
+            ssh_port=ssh_port,
+        )
+
+        def on_ready(session: dict[str, Any]) -> None:
+            state.mark_connected(session)
+            app.invalidate()
+            state.shutdown_event.wait()
+
+        run_up(
+            options,
+            emit=emit,
+            on_ready=on_ready,
+            wait_forever=lambda: state.shutdown_event.wait(),
+        )
+    except Exception as exc:  # noqa: BLE001
+        if state.shutdown_event.is_set():
+            return
+        with state.lock:
+            state.connect_error = str(exc)
+            state.phase = "error"
+        app.invalidate()
+
+
 def run_fullscreen_tui(
     base_url: str,
     api_key: str,
@@ -261,9 +446,9 @@ def run_fullscreen_tui(
     mode: str = "ask",
     workspace: Path | None = None,
     registry: dict[str, ToolSpec] = TOOL_MAP,
-    on_connect: Callable[[], None] | None = None,
+    connect_worker: Callable[[_TUIState, str, Any], None] = _auto_connect_worker,
 ) -> None:
-    """Launch the full-screen pure-black COLABRIDGE terminal UI."""
+    """Launch the full-screen pure-black COLABRIDGE TUI (never leaves the screen)."""
     from prompt_toolkit import Application
     from prompt_toolkit.buffer import Buffer
     from prompt_toolkit.filters import Condition
@@ -325,6 +510,8 @@ def run_fullscreen_tui(
     def _header_right() -> list[tuple[str, str]]:
         if state.connected:
             return [("class:header-ok", f"● {state.model} ")]
+        if state.phase == "connecting":
+            return [("class:amber", "● connecting... ")]
         return []
 
     def _composer_meta() -> list[tuple[str, str]]:
@@ -348,8 +535,14 @@ def run_fullscreen_tui(
         return [("class:statusbar-path", f" {_short_path(state.context.root)}")]
 
     def _status_right() -> list[tuple[str, str]]:
-        if not state.connected:
+        if state.phase == "welcome":
             return [("class:statusbar", "Enter connect  ·  q quit ")]
+        if state.phase == "pick_model":
+            return [("class:statusbar", "↑/↓ choose  ·  Enter start  ·  Esc back ")]
+        if state.phase == "connecting":
+            return [("class:statusbar", "ctrl+d quit ")]
+        if state.phase == "error":
+            return [("class:statusbar", "Enter retry  ·  q quit ")]
         turns = sum(1 for m in state.messages if m.get("role") == "user")
         return [("class:statusbar", f"{turns} turns  ·  /help  ·  ctrl+d exit ")]
 
@@ -471,8 +664,10 @@ def run_fullscreen_tui(
 
         if stripped.startswith("/"):
             action = state.handle_command(stripped)
-            if action in ("exit", "connect"):
+            if action == "exit":
                 app.exit()
+            elif action == "pick_model":
+                app.layout.focus(body)
             app.invalidate()
             return False
 
@@ -506,29 +701,66 @@ def run_fullscreen_tui(
     )
     input_area.accept_handler = _on_accept
 
-    is_connected = Condition(lambda: state.connected)
-    is_offline = Condition(lambda: not state.connected)
+    is_chat = Condition(lambda: state.phase == "chat")
+    is_welcome = Condition(lambda: state.phase in ("welcome", "error"))
+    is_picker = Condition(lambda: state.phase == "pick_model")
+    is_non_chat = Condition(lambda: state.phase != "chat")
+
+    def _start_connect(app: Application[Any]) -> None:
+        preset = state.current_preset()
+        with state.lock:
+            state.selected_preset = preset
+            state.connect_logs = []
+            state.connect_error = ""
+            state.phase = "connecting"
+        app.invalidate()
+        threading.Thread(
+            target=connect_worker, args=(state, preset, app), daemon=True
+        ).start()
 
     kb = KeyBindings()
 
-    @kb.add("enter", filter=is_connected)
-    def _handle_enter(event: Any) -> None:
+    @kb.add("enter", filter=is_chat)
+    def _handle_chat_enter(event: Any) -> None:
         _on_accept(input_area.buffer)
 
-    @kb.add("enter", filter=is_offline)
-    def _handle_offline_connect(event: Any) -> None:
-        state.connect_requested = True
+    @kb.add("enter", filter=is_welcome)
+    def _handle_welcome_enter(event: Any) -> None:
+        state.phase = "pick_model"
+        event.app.invalidate()
+
+    @kb.add("up", filter=is_picker)
+    @kb.add("k", filter=is_picker)
+    def _handle_picker_up(event: Any) -> None:
+        state.move_picker(-1)
+        event.app.invalidate()
+
+    @kb.add("down", filter=is_picker)
+    @kb.add("j", filter=is_picker)
+    def _handle_picker_down(event: Any) -> None:
+        state.move_picker(1)
+        event.app.invalidate()
+
+    @kb.add("enter", filter=is_picker)
+    def _handle_picker_enter(event: Any) -> None:
+        _start_connect(event.app)
+
+    @kb.add("escape", filter=is_picker)
+    def _handle_picker_esc(event: Any) -> None:
+        state.phase = "chat" if state.base_url else "welcome"
+        if state.phase == "chat":
+            event.app.layout.focus(input_area)
+        event.app.invalidate()
+
+    @kb.add("q", filter=is_non_chat)
+    def _handle_quit_key(event: Any) -> None:
         event.app.exit()
 
-    @kb.add("q", filter=is_offline)
-    def _handle_offline_quit(event: Any) -> None:
-        event.app.exit()
-
-    @kb.add("escape", "enter", filter=is_connected)
+    @kb.add("escape", "enter", filter=is_chat)
     def _handle_newline(event: Any) -> None:
         input_area.buffer.insert_text("\n")
 
-    @kb.add("c-j", filter=is_connected)
+    @kb.add("c-j", filter=is_chat)
     def _handle_ctrl_j(event: Any) -> None:
         input_area.buffer.insert_text("\n")
 
@@ -544,7 +776,7 @@ def run_fullscreen_tui(
         if state.pending_approval is not None:
             state.approval_decision = "deny"
             state.approval_event.set()
-        elif state.connected and input_area.buffer.text:
+        elif state.phase == "chat" and input_area.buffer.text:
             input_area.buffer.reset()
         else:
             event.app.exit()
@@ -566,10 +798,10 @@ def run_fullscreen_tui(
         height=1,
     )
 
-    transcript = Window(
+    body = Window(
         content=FormattedTextControl(
-            lambda: state.render_transcript(),
-            focusable=not state.connected,
+            lambda: state.render_body(),
+            focusable=True,
         ),
         wrap_lines=True,
         style="class:bg",
@@ -598,7 +830,7 @@ def run_fullscreen_tui(
             height=4,
             style="class:composer",
         ),
-        filter=is_connected,
+        filter=is_chat,
     )
 
     status_bar = VSplit(
@@ -622,7 +854,7 @@ def run_fullscreen_tui(
         [
             header,
             Window(height=1, char=" ", style="class:bg"),
-            transcript,
+            body,
             Window(height=1, char=" ", style="class:bg"),
             composer_box,
             status_bar,
@@ -630,7 +862,7 @@ def run_fullscreen_tui(
         style="class:bg",
     )
 
-    focused = input_area if state.connected else transcript
+    focused = input_area if state.connected else body
     application: Application[Any] = Application(
         layout=Layout(root, focused_element=focused),
         key_bindings=kb,
@@ -641,9 +873,7 @@ def run_fullscreen_tui(
     try:
         application.run()
     finally:
+        state.shutdown_event.set()
         close_rust_daemon()
         if owns_client:
             http.close()
-
-    if state.connect_requested and on_connect is not None:
-        on_connect()
