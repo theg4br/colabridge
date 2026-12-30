@@ -106,25 +106,25 @@ impl Workspace {
             self.root.join(candidate)
         };
         let normalized = normalize_lexically(&joined);
-        // If target exists, canonicalize to defeat symlinks escaping the root.
-        let resolved = if normalized.exists() {
-            fs::canonicalize(&normalized).unwrap_or(normalized)
-        } else if let Some(parent) = normalized.parent() {
-            if parent.exists() {
-                if let Ok(canon_parent) = fs::canonicalize(parent) {
-                    if let Some(name) = normalized.file_name() {
-                        canon_parent.join(name)
-                    } else {
-                        canon_parent
-                    }
-                } else {
-                    normalized
+        // Walk up to the nearest existing ancestor and canonicalize it to defeat
+        // symlink escapes even when creating nested non-existent files.
+        let mut ancestor = normalized.as_path();
+        let mut suffix: Vec<std::ffi::OsString> = Vec::new();
+        let resolved = loop {
+            if ancestor.exists() {
+                let mut base = fs::canonicalize(ancestor).unwrap_or_else(|_| ancestor.to_path_buf());
+                for part in suffix.into_iter().rev() {
+                    base.push(part);
                 }
-            } else {
-                normalized
+                break base;
             }
-        } else {
-            normalized
+            match (ancestor.file_name(), ancestor.parent()) {
+                (Some(name), Some(parent)) => {
+                    suffix.push(name.to_os_string());
+                    ancestor = parent;
+                }
+                _ => break normalized.clone(),
+            }
         };
         if !resolved.starts_with(&self.root) {
             return Err(format!(
@@ -165,13 +165,21 @@ fn normalize_lexically(path: &Path) -> PathBuf {
     out
 }
 
+fn is_binary(bytes: &[u8]) -> bool {
+    let sample = &bytes[..bytes.len().min(512)];
+    sample.contains(&0)
+}
+
 fn truncate(text: &str, limit: usize) -> String {
-    if text.chars().count() <= limit {
+    if text.len() <= limit {
         return text.to_string();
     }
-    let prefix: String = text.chars().take(limit).collect();
-    let omitted = text.chars().count() - limit;
-    format!("{prefix}\n... [truncated {omitted} chars]")
+    if let Some((byte_idx, _)) = text.char_indices().nth(limit) {
+        let omitted = text[byte_idx..].chars().count();
+        format!("{}\n... [truncated {omitted} chars]", &text[..byte_idx])
+    } else {
+        text.to_string()
+    }
 }
 
 fn simple_diff(rel: &str, old_text: &str, new_text: &str) -> (String, usize, usize) {
@@ -230,6 +238,9 @@ fn is_ignored_dir(name: &str) -> bool {
 }
 
 fn glob_match(pattern: &str, text: &str) -> bool {
+    if pattern.is_ascii() && text.is_ascii() {
+        return glob_match_bytes(pattern.as_bytes(), text.as_bytes());
+    }
     let p: Vec<char> = pattern.chars().collect();
     let t: Vec<char> = text.chars().collect();
     let (mut pi, mut ti) = (0, 0);
@@ -253,6 +264,33 @@ fn glob_match(pattern: &str, text: &str) -> bool {
         }
     }
     while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+fn glob_match_bytes(p: &[u8], t: &[u8]) -> bool {
+    let (mut pi, mut ti) = (0, 0);
+    let mut star_pi: Option<usize> = None;
+    let mut star_ti: usize = 0;
+
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == b'?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == b'*' {
+            star_pi = Some(pi);
+            pi += 1;
+            star_ti = ti;
+        } else if let Some(sp) = star_pi {
+            pi = sp + 1;
+            star_ti += 1;
+            ti = star_ti;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == b'*' {
         pi += 1;
     }
     pi == p.len()
@@ -288,6 +326,12 @@ fn tool_read_file(ws: &Workspace, args: &Json) -> ToolResult {
         Ok(b) => b,
         Err(e) => return ToolResult::err(format!("Read error: {e}"), "read error"),
     };
+    if is_binary(&bytes) {
+        return ToolResult::err(
+            format!("Binary file skipped ({} bytes): {rel}", bytes.len()),
+            "binary file",
+        );
+    }
     let text = String::from_utf8_lossy(&bytes);
     let lines: Vec<&str> = text.lines().collect();
     let total = lines.len();
@@ -571,6 +615,9 @@ fn tool_search_text(ws: &Workspace, args: &Json) -> ToolResult {
     let mut hits = Vec::new();
     for file in files {
         let Ok(bytes) = fs::read(&file) else { continue };
+        if is_binary(&bytes) {
+            continue;
+        }
         let text = String::from_utf8_lossy(&bytes);
         let rel = ws.display_path(&file);
         for (idx, line) in text.lines().enumerate() {

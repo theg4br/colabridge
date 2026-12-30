@@ -182,3 +182,43 @@ def test_rust_daemon_reuses_process_and_reports_timing(tmp_path: Path) -> None:
         assert r1.elapsed_ms > 0.0
     finally:
         close_rust_daemon()
+
+
+def test_rust_daemon_recovers_after_crash_and_handles_worst_cases(tmp_path: Path) -> None:
+    from colabridge import tools as tools_mod
+
+    binary = tools_mod.find_rust_agent_bin()
+    if binary is None:
+        pytest.skip("Rust binary not built")
+    (tmp_path / "ok.txt").write_text("alive\n", encoding="utf-8")
+    (tmp_path / "bin.dat").write_bytes(b"\x00\x01binary")
+    outside = tmp_path.parent / f"{tmp_path.name}_outside_secret.txt"
+    outside.write_text("nope", encoding="utf-8")
+    link = tmp_path / "escape_link"
+    try:
+        link.symlink_to(outside)
+        ctx = WorkspaceContext(tmp_path)
+
+        first = execute_tool("read_file", {"path": "ok.txt"}, ctx, use_rust=True)
+        assert first.ok is True and first.backend == "rust"
+
+        # Simulate daemon crash mid-session.
+        daemon = tools_mod._RUST_DAEMON
+        assert daemon is not None and daemon._proc is not None
+        daemon._proc.kill()
+        daemon._proc.wait(timeout=2)
+
+        recovered = execute_tool("read_file", {"path": "ok.txt"}, ctx, use_rust=True)
+        assert recovered.ok is True and recovered.backend == "rust"
+        assert "alive" in recovered.output
+
+        binary_res = execute_tool("read_file", {"path": "bin.dat"}, ctx, use_rust=True)
+        assert binary_res.ok is False
+        assert binary_res.summary == "binary file"
+
+        escape_res = execute_tool("read_file", {"path": "escape_link"}, ctx, use_rust=True)
+        assert escape_res.ok is False
+        assert "outside the workspace" in escape_res.output
+    finally:
+        tools_mod.close_rust_daemon()
+        outside.unlink(missing_ok=True)
