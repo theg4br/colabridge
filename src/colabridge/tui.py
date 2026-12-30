@@ -1,4 +1,4 @@
-"""Full-screen pure-black interactive TUI for colabridge (distinct identity)."""
+"""Full-screen pure-black interactive TUI for colabridge."""
 
 from __future__ import annotations
 
@@ -18,7 +18,6 @@ from .tools import (
     ToolResult,
     ToolSpec,
     WorkspaceContext,
-    active_backend,
     close_rust_daemon,
 )
 
@@ -53,14 +52,16 @@ class _TUIState:
         self.entries: list[list[tuple[str, str]]] = []
         self.streaming_text: str = ""
         self.busy: bool = False
-        self.scroll_offset: int = 0
-        self.status_hint: str = ""
         self.pending_approval: tuple[ToolCall, ToolSpec] | None = None
         self.approval_event = threading.Event()
         self.approval_decision: str = "deny"
         self.connect_requested: bool = False
         self.lock = threading.Lock()
         self._add_welcome()
+
+    @property
+    def connected(self) -> bool:
+        return bool(self.base_url)
 
     def _initial_messages(self) -> list[dict[str, Any]]:
         if self.mode == "chat":
@@ -74,33 +75,26 @@ class _TUIState:
 
     def _add_welcome(self) -> None:
         self.entries.append([("class:brand", _WORDMARK + "\n")])
-        engine = active_backend()
-        if self.base_url:
-            conn_style = "class:ok"
-            conn_text = f"connected · {self.model} · {self.base_url}"
+        if self.connected:
+            self.entries.append(
+                [
+                    ("class:ok", f"  ● {self.model}\n"),
+                    ("class:muted", f"  {self.context.root}\n"),
+                ]
+            )
         else:
-            conn_style = "class:amber"
-            conn_text = "offline · run /connect to attach a Colab GPU"
-        self.entries.append(
-            [
-                ("class:dim", "  "),
-                (conn_style, conn_text + "\n"),
-                ("class:dim", f"  workspace  {self.context.root}\n"),
-                (
-                    "class:dim",
-                    f"  harness    {self.mode} · {len(DEFAULT_TOOLS)} tools · engine:{engine}\n",
-                ),
-                (
-                    "class:muted",
-                    "  commands   /connect · /mode ask|auto|chat · /tools · /compact · /reset\n",
-                ),
-            ]
-        )
+            self.entries.append(
+                [
+                    ("class:dim", "  No Colab GPU connected yet.\n\n"),
+                    ("class:brand", "  [Enter]"),
+                    ("class:fg", "  Connect to Colab\n"),
+                    ("class:muted", "  [q]      Quit\n"),
+                ]
+            )
 
     def append_entry(self, fragments: list[tuple[str, str]]) -> None:
         with self.lock:
             self.entries.append(fragments)
-            self.scroll_offset = 0
 
     def append_note(self, text: str, style: str = "class:dim") -> None:
         self.append_entry([(style, f"  {text}\n")])
@@ -122,8 +116,7 @@ class _TUIState:
             ("class:muted", f"    {_format_args(call.arguments)}\n"),
         ]
         if result.diff:
-            lines = result.diff.splitlines()[:10]
-            for line in lines:
+            for line in result.diff.splitlines()[:10]:
                 if line.startswith("+") and not line.startswith("+++"):
                     frags.append(("class:ok", f"    {line}\n"))
                 elif line.startswith("-") and not line.startswith("---"):
@@ -131,8 +124,7 @@ class _TUIState:
                 elif line.startswith("@@"):
                     frags.append(("class:amber", f"    {line}\n"))
         else:
-            preview = [ln for ln in result.output.splitlines() if ln.strip()][:4]
-            for line in preview:
+            for line in [ln for ln in result.output.splitlines() if ln.strip()][:4]:
                 frags.append(("class:muted", f"    {line[:110]}\n"))
         self.append_entry(frags)
 
@@ -151,7 +143,6 @@ class _TUIState:
             with self.lock:
                 self.messages = self._initial_messages()
                 self.entries.clear()
-                self.scroll_offset = 0
                 self._add_welcome()
             return ""
         if cmd == "/compact":
@@ -163,9 +154,7 @@ class _TUIState:
                 self.append_note("nothing to compact yet.")
             return ""
         if cmd == "/tools":
-            frags: list[tuple[str, str]] = [
-                ("class:brand", f"  tools (engine:{active_backend()})\n")
-            ]
+            frags: list[tuple[str, str]] = [("class:brand", "  tools\n")]
             for tool in DEFAULT_TOOLS:
                 policy = "approval" if tool.requires_approval else "auto"
                 p_style = "class:amber" if tool.requires_approval else "class:ok"
@@ -189,7 +178,7 @@ class _TUIState:
             with self.lock:
                 self.mode = new_mode
                 self.messages = self._initial_messages()
-            self.append_note(f"switched to mode:{new_mode} (history reset)", "class:ok")
+            self.append_note(f"switched to {new_mode}", "class:ok")
             return ""
         if cmd == "/cwd":
             if not arg:
@@ -208,9 +197,9 @@ class _TUIState:
         if cmd == "/status":
             turns = sum(1 for m in self.messages if m.get("role") == "user")
             lines = [
-                f"model     {self.model if self.base_url else 'offline'}",
+                f"model     {self.model if self.connected else 'not connected'}",
                 f"workspace {self.context.root}",
-                f"mode      {self.mode} · engine:{active_backend()}",
+                f"mode      {self.mode}",
                 f"turns     {turns}",
             ]
             if self.session and self.session.get("gpu"):
@@ -218,18 +207,19 @@ class _TUIState:
             self.append_entry([("class:fg", "  " + "\n  ".join(lines) + "\n")])
             return ""
         if cmd == "/help":
-            frags = [
-                ("class:brand", "  commands\n"),
-                ("class:muted", "    /connect              attach a Colab GPU model\n"),
-                ("class:muted", "    /mode ask|auto|chat   switch harness permission mode\n"),
-                ("class:muted", "    /tools                list workspace tools & engine\n"),
-                ("class:muted", "    /cwd [path]           show or change workspace\n"),
-                ("class:muted", "    /compact              trim older tool outputs\n"),
-                ("class:muted", "    /status               show session & engine status\n"),
-                ("class:muted", "    /reset                clear history\n"),
-                ("class:muted", "    /exit                 quit (Ctrl+D)\n"),
-            ]
-            self.append_entry(frags)
+            self.append_entry(
+                [
+                    ("class:brand", "  commands\n"),
+                    ("class:muted", "    /mode ask|auto|chat   switch permission mode\n"),
+                    ("class:muted", "    /tools                list workspace tools\n"),
+                    ("class:muted", "    /cwd [path]           show or change workspace\n"),
+                    ("class:muted", "    /compact              trim older tool outputs\n"),
+                    ("class:muted", "    /status               show session status\n"),
+                    ("class:muted", "    /reset                clear history\n"),
+                    ("class:muted", "    /connect              reconnect Colab GPU\n"),
+                    ("class:muted", "    /exit                 quit (Ctrl+D)\n"),
+                ]
+            )
             return ""
         self.append_note(f"unknown command '{cmd}'. type /help", "class:amber")
         return ""
@@ -276,8 +266,10 @@ def run_fullscreen_tui(
     """Launch the full-screen pure-black COLABRIDGE terminal UI."""
     from prompt_toolkit import Application
     from prompt_toolkit.buffer import Buffer
+    from prompt_toolkit.filters import Condition
     from prompt_toolkit.key_binding import KeyBindings
     from prompt_toolkit.layout import (
+        ConditionalContainer,
         FormattedTextControl,
         HSplit,
         VSplit,
@@ -305,42 +297,35 @@ def run_fullscreen_tui(
 
     style = Style.from_dict(
         {
-            "": "bg:#050505 #e5e7eb",
-            "bg": "bg:#050505 #e5e7eb",
-            "fg": "bg:#050505 #f3f4f6",
-            "dim": "bg:#050505 #9ca3af",
-            "muted": "bg:#050505 #6b7280",
-            "brand": "bg:#050505 bold #f59e0b",
-            "amber": "bg:#050505 #f59e0b",
-            "ok": "bg:#050505 #10b981",
-            "err": "bg:#050505 #f43f5e",
-            "header": "bg:#0d0d0d #e5e7eb",
-            "header-brand": "bg:#f59e0b bold #050505",
-            "header-dim": "bg:#0d0d0d #9ca3af",
-            "header-ok": "bg:#0d0d0d bold #10b981",
-            "header-amber": "bg:#0d0d0d bold #f59e0b",
-            "composer": "bg:#141414 #f9fafb",
-            "composer-bar": "bg:#141414 bold #f59e0b",
-            "composer-meta": "bg:#141414 #9ca3af",
-            "composer-mode": "bg:#141414 bold #f59e0b",
-            "composer-engine": "bg:#141414 #10b981",
-            "statusbar": "bg:#050505 #6b7280",
-            "statusbar-path": "bg:#050505 #9ca3af",
+            "": "bg:#000000 #e5e7eb",
+            "bg": "bg:#000000 #e5e7eb",
+            "fg": "bg:#000000 #f3f4f6",
+            "dim": "bg:#000000 #9ca3af",
+            "muted": "bg:#000000 #6b7280",
+            "brand": "bg:#000000 bold #f59e0b",
+            "amber": "bg:#000000 #f59e0b",
+            "ok": "bg:#000000 #10b981",
+            "err": "bg:#000000 #f43f5e",
+            "header": "bg:#0a0a0a #e5e7eb",
+            "header-brand": "bg:#f59e0b bold #000000",
+            "header-ok": "bg:#0a0a0a bold #10b981",
+            "composer": "bg:#121212 #f9fafb",
+            "composer-bar": "bg:#121212 bold #f59e0b",
+            "composer-meta": "bg:#121212 #9ca3af",
+            "composer-mode": "bg:#121212 bold #f59e0b",
+            "statusbar": "bg:#000000 #6b7280",
+            "statusbar-path": "bg:#000000 #9ca3af",
             "approval": "bg:#1a1508 bold #f59e0b",
         }
     )
 
     def _header_left() -> list[tuple[str, str]]:
-        name = state.context.root.name or "workspace"
-        return [
-            ("class:header-brand", " COLABRIDGE "),
-            ("class:header-dim", f"  {name}"),
-        ]
+        return [("class:header-brand", " COLABRIDGE ")]
 
     def _header_right() -> list[tuple[str, str]]:
-        if state.base_url:
+        if state.connected:
             return [("class:header-ok", f"● {state.model} ")]
-        return [("class:header-amber", "○ offline ")]
+        return []
 
     def _composer_meta() -> list[tuple[str, str]]:
         with state.lock:
@@ -350,26 +335,23 @@ def run_fullscreen_tui(
             return [
                 (
                     "class:approval",
-                    f" approval required: {call.name}({_format_args(call.arguments)})  "
-                    "[y] allow  [a] always  [n] deny ",
+                    f" allow {call.name}({_format_args(call.arguments)})?  "
+                    "[y] yes  [a] always  [n] no ",
                 )
             ]
-        engine = active_backend()
-        model_label = state.model if state.base_url else "not connected"
-        tool_count = len(DEFAULT_TOOLS) if state.mode != "chat" else 0
         return [
             ("class:composer-mode", f" {state.mode.capitalize()} "),
-            ("class:composer-meta", f"· {model_label} · {tool_count} tools · "),
-            ("class:composer-engine", f"{engine} "),
+            ("class:composer-meta", f"· {state.model} "),
         ]
 
     def _status_left() -> list[tuple[str, str]]:
         return [("class:statusbar-path", f" {_short_path(state.context.root)}")]
 
     def _status_right() -> list[tuple[str, str]]:
+        if not state.connected:
+            return [("class:statusbar", "Enter connect  ·  q quit ")]
         turns = sum(1 for m in state.messages if m.get("role") == "user")
-        hint = "/connect  /mode  /tools  ctrl+d exit"
-        return [("class:statusbar", f"{turns} turns  ·  {hint} ")]
+        return [("class:statusbar", f"{turns} turns  ·  /help  ·  ctrl+d exit ")]
 
     def _submit_worker(user_text: str, app: Application[Any]) -> None:
         snapshot_len = len(state.messages)
@@ -451,10 +433,7 @@ def run_fullscreen_tui(
                 state.mode = new_mode
                 elapsed = time.perf_counter() - turn_start
                 if tool_count > 0:
-                    state.append_note(
-                        f"done in {elapsed:.2f}s · {tool_count} tool call(s) "
-                        f"· engine:{active_backend()}"
-                    )
+                    state.append_note(f"done in {elapsed:.2f}s · {tool_count} tool call(s)")
         except ColabridgeError as exc:
             with state.lock:
                 state.streaming_text = ""
@@ -502,21 +481,6 @@ def run_fullscreen_tui(
             app.invalidate()
             return False
 
-        if not state.base_url:
-            state.append_entry(
-                [
-                    ("class:brand", "  ┃ "),
-                    ("class:fg", stripped + "\n"),
-                ]
-            )
-            state.append_note(
-                "not connected yet — type /connect to attach a Colab GPU, "
-                "or use /tools, /cwd, /status.",
-                "class:amber",
-            )
-            app.invalidate()
-            return False
-
         state.append_entry(
             [
                 ("class:brand", "  ┃ "),
@@ -542,17 +506,29 @@ def run_fullscreen_tui(
     )
     input_area.accept_handler = _on_accept
 
+    is_connected = Condition(lambda: state.connected)
+    is_offline = Condition(lambda: not state.connected)
+
     kb = KeyBindings()
 
-    @kb.add("enter")
+    @kb.add("enter", filter=is_connected)
     def _handle_enter(event: Any) -> None:
         _on_accept(input_area.buffer)
 
-    @kb.add("escape", "enter")
+    @kb.add("enter", filter=is_offline)
+    def _handle_offline_connect(event: Any) -> None:
+        state.connect_requested = True
+        event.app.exit()
+
+    @kb.add("q", filter=is_offline)
+    def _handle_offline_quit(event: Any) -> None:
+        event.app.exit()
+
+    @kb.add("escape", "enter", filter=is_connected)
     def _handle_newline(event: Any) -> None:
         input_area.buffer.insert_text("\n")
 
-    @kb.add("c-j")
+    @kb.add("c-j", filter=is_connected)
     def _handle_ctrl_j(event: Any) -> None:
         input_area.buffer.insert_text("\n")
 
@@ -568,7 +544,7 @@ def run_fullscreen_tui(
         if state.pending_approval is not None:
             state.approval_decision = "deny"
             state.approval_event.set()
-        elif input_area.buffer.text:
+        elif state.connected and input_area.buffer.text:
             input_area.buffer.reset()
         else:
             event.app.exit()
@@ -593,33 +569,36 @@ def run_fullscreen_tui(
     transcript = Window(
         content=FormattedTextControl(
             lambda: state.render_transcript(),
-            focusable=False,
+            focusable=not state.connected,
         ),
         wrap_lines=True,
         style="class:bg",
         always_hide_cursor=True,
     )
 
-    composer_box = VSplit(
-        [
-            Window(
-                width=2,
-                content=FormattedTextControl([("class:composer-bar", "┃ ")]),
-                style="class:composer",
-            ),
-            HSplit(
-                [
-                    input_area,
-                    Window(
-                        content=FormattedTextControl(_composer_meta),
-                        height=1,
-                        style="class:composer-meta",
-                    ),
-                ]
-            ),
-        ],
-        height=4,
-        style="class:composer",
+    composer_box = ConditionalContainer(
+        content=VSplit(
+            [
+                Window(
+                    width=2,
+                    content=FormattedTextControl([("class:composer-bar", "┃ ")]),
+                    style="class:composer",
+                ),
+                HSplit(
+                    [
+                        input_area,
+                        Window(
+                            content=FormattedTextControl(_composer_meta),
+                            height=1,
+                            style="class:composer-meta",
+                        ),
+                    ]
+                ),
+            ],
+            height=4,
+            style="class:composer",
+        ),
+        filter=is_connected,
     )
 
     status_bar = VSplit(
@@ -651,8 +630,9 @@ def run_fullscreen_tui(
         style="class:bg",
     )
 
+    focused = input_area if state.connected else transcript
     application: Application[Any] = Application(
-        layout=Layout(root, focused_element=input_area),
+        layout=Layout(root, focused_element=focused),
         key_bindings=kb,
         style=style,
         full_screen=True,

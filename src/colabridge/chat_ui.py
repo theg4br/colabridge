@@ -21,7 +21,6 @@ from .tools import (
     ToolResult,
     ToolSpec,
     WorkspaceContext,
-    active_backend,
     close_rust_daemon,
 )
 
@@ -107,14 +106,13 @@ def _build_prompt_session(
     def toolbar() -> list[tuple[str, str]]:
         mode = state["mode"] if state else "chat"
         cwd_name = state["context"].root.name if state and state.get("context") else ""
-        engine = active_backend()
         tool_count = len(DEFAULT_TOOLS) if mode != "chat" else 0
         parts: list[tuple[str, str]] = [
             ("class:toolbar-brand", " COLABRIDGE "),
             ("class:toolbar-model", f" {model if base_url else 'offline'} "),
             ("class:bottom-toolbar", "│"),
             ("class:toolbar-mode", f" {mode} "),
-            ("class:bottom-toolbar", f"│ {tool_count} tools · {engine} "),
+            ("class:bottom-toolbar", f"│ {tool_count} tools "),
         ]
         if cwd_name:
             parts.append(("class:bottom-toolbar", f"│ {cwd_name} "))
@@ -144,7 +142,6 @@ def print_banner(
     workspace: Path | None = None,
 ) -> None:
     """Print the distinct COLABRIDGE startup banner."""
-    engine = active_backend()
     header = Text(_WORDMARK, style="bold #f59e0b")
     meta = [
         f"[bold #f59e0b]Model[/bold #f59e0b]     {escape(model if base_url else 'not connected')}",
@@ -171,7 +168,7 @@ def print_banner(
         meta.append(
             f"[bold #f59e0b]Harness[/bold #f59e0b]   "
             f"[bold #10b981]{escape(mode)}[/bold #10b981] "
-            f"({len(DEFAULT_TOOLS)} tools · engine:{engine})"
+            f"({len(DEFAULT_TOOLS)} tools)"
         )
     else:
         meta.append("[bold #f59e0b]Harness[/bold #f59e0b]   [dim]chat (tools disabled)[/dim]")
@@ -338,10 +335,7 @@ def _print_help(console: Console) -> None:
 
 
 def _print_tools(console: Console) -> None:
-    console.print(
-        f"[bold #f59e0b]Available tools[/bold #f59e0b] "
-        f"[dim](engine:{active_backend()})[/dim]"
-    )
+    console.print("[bold #f59e0b]Available tools[/bold #f59e0b]")
     for tool in DEFAULT_TOOLS:
         icon = _TOOL_ICONS.get(tool.name, "▸")
         badge = (
@@ -369,7 +363,7 @@ def _print_status(
     console.print(f"[bold]Model[/bold]     {escape(model)}")
     console.print(f"[bold]Endpoint[/bold]  {escape(base_url)}")
     console.print(f"[bold]Workspace[/bold] {escape(str(context.root))}")
-    console.print(f"[bold]Mode[/bold]      {escape(mode)} (engine:{active_backend()})")
+    console.print(f"[bold]Mode[/bold]      {escape(mode)}")
     console.print(f"[bold]Messages[/bold]  {turns} user turn(s) in history")
     if session:
         if session.get("local_port") or session.get("remote_port"):
@@ -658,8 +652,7 @@ def run_terminal_chat(
                 elapsed = time.perf_counter() - turn_start
                 if tool_count > 0:
                     console.print(
-                        f"[dim]done in {elapsed:.2f}s · {tool_count} tool call(s) "
-                        f"· engine:{active_backend()}[/dim]"
+                        f"[dim]done in {elapsed:.2f}s · {tool_count} tool call(s)[/dim]"
                     )
             except ColabridgeError as exc:
                 console.print(f"[#f43f5e]error:[/#f43f5e] {escape(str(exc))}")

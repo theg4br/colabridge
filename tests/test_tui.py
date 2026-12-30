@@ -18,8 +18,9 @@ def test_tui_state_welcome_and_commands(tmp_path: Path) -> None:
         session=None,
     )
     rendered = "".join(text for _, text in state.render_transcript())
-    assert "offline" in rendered
-    assert "engine:" in rendered
+    assert "No Colab GPU connected yet." in rendered
+    assert "Connect to Colab" in rendered
+    assert "rust" not in rendered.lower()
 
     assert state.handle_command("/tools") == ""
     assert "read_file" in "".join(text for _, text in state.render_transcript())
