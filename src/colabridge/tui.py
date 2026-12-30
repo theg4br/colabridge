@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import socket
 import threading
 import time
 from collections.abc import Callable
@@ -17,7 +18,7 @@ from .colab_cloud import (
     eligible_gpu_specs,
     ensure_cloud_connection,
 )
-from .config import DEFAULT_PRESET, DEFAULT_SSH_PORT, PRESETS
+from .config import DEFAULT_LOCAL_PORT, DEFAULT_PRESET, DEFAULT_SSH_PORT, PRESETS
 from .errors import ColabridgeError
 from .google_auth import ensure_google_auth, load_oauth_client_config
 from .serve import UpOptions, run_up
@@ -473,6 +474,18 @@ def _short_path(path: Path) -> str:
         return str(path)
 
 
+def _pick_local_port(preferred: int = DEFAULT_LOCAL_PORT) -> int:
+    """Return ``preferred`` if free on 127.0.0.1, else an available ephemeral port."""
+    for candidate in (preferred, 0):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            try:
+                sock.bind(("127.0.0.1", candidate))
+                return int(sock.getsockname()[1])
+            except OSError:
+                continue
+    return preferred
+
+
 def _auto_connect_worker(
     state: _TUIState,
     preset_name: str,
@@ -543,6 +556,7 @@ def _auto_connect_worker(
             host=cloud.connection.host,
             password=cloud.connection.password,
             preset=preset_name,
+            local_port=_pick_local_port(DEFAULT_LOCAL_PORT),
             transport=mode,
             ssh_port=ssh_port,
         )

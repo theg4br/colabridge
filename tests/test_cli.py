@@ -235,7 +235,7 @@ def test_up_uses_env_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
     assert options.api_key == "env-key"
     assert options.hf_token == "env-hf"
     assert options.preset == "smollm2-1.7b"
-    assert options.local_port == 8000
+    assert options.local_port == 18742
     assert options.remote_port == 8000
     assert options.gpu_memory_utilization == 0.9
 
