@@ -165,10 +165,14 @@ and `runtime`.
 
 ### 3. Use the endpoint
 
-In the chat terminal:
+In the OpenCode-style agent/chat terminal:
 
-- Type a message and press Enter to stream a reply.
-- Use `/help`, `/reset` (or `/clear`), `/status`, and `/exit` (or `/quit`).
+- Type a message and press Enter to stream a reply or let the model call workspace tools
+  (`read_file`, `write_file`, `edit_file`, `list_dir`, `glob_files`, `search_text`,
+  `run_command`).
+- Use `/mode [ask|auto|chat]`, `/tools`, `/cwd [path]`, `/status`, `/reset` (or `/clear`),
+  `/help`, and `/exit` (or `/quit`).
+- `ask` (default) confirms writes, edits, and shell commands before running them.
 - `Esc+Enter` or `Ctrl+J` inserts a newline; `Ctrl+D` exits.
 
 While `colabridge` or `up` is running, from another terminal:

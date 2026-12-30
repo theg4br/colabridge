@@ -66,6 +66,7 @@ def test_terminal_chat_streams_handles_commands_and_history() -> None:
             },
             console=console,
             prompt_session_factory=lambda: prompt,
+            mode="chat",
         )
         output = buffer.getvalue()
 
@@ -103,6 +104,7 @@ def test_terminal_chat_error_drops_pending_message_and_recovers() -> None:
             "model",
             console=console,
             prompt_session_factory=lambda: prompt,
+            mode="chat",
         )
         output = buffer.getvalue()
         assert "error:" in output
@@ -141,6 +143,7 @@ def test_terminal_chat_handles_cancel_during_stream(
         client=httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(200))),
         console=console,
         prompt_session_factory=lambda: prompt,
+        mode="chat",
     )
     output = buffer.getvalue()
     assert "partial" in output
@@ -161,6 +164,7 @@ def test_terminal_chat_handles_prompt_interrupt_eof_and_multiline() -> None:
             "model",
             console=console,
             prompt_session_factory=lambda: prompt,
+            mode="chat",
         )
         output = buffer.getvalue()
         assert "Use /exit or Ctrl+D to leave." in output
@@ -190,6 +194,7 @@ def test_terminal_chat_ignores_blank_input() -> None:
             "model",
             console=console,
             prompt_session_factory=lambda: prompt,
+            mode="chat",
         )
         assert server.requests == []
 
@@ -205,6 +210,7 @@ def test_terminal_chat_system_prompt_and_status() -> None:
             system="be brief",
             console=console,
             prompt_session_factory=lambda: prompt,
+            mode="chat",
         )
         body = json.loads(server.requests[0]["body"])
         assert body["messages"] == [
@@ -285,3 +291,56 @@ def test_stream_response_handles_error() -> None:
             "model",
             [{"role": "user", "content": "hi"}],
         )
+
+
+def test_terminal_chat_agent_commands_and_tool_cards(tmp_path: Any) -> None:
+    (tmp_path / "demo.txt").write_text("hello world\n", encoding="utf-8")
+    step = {"count": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        step["count"] += 1
+        if step["count"] == 1:
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [
+                        {
+                            "message": {
+                                "content": None,
+                                "tool_calls": [
+                                    {
+                                        "id": "tc1",
+                                        "function": {
+                                            "name": "read_file",
+                                            "arguments": json.dumps({"path": "demo.txt"}),
+                                        },
+                                    }
+                                ],
+                            }
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": "It says hello world."}}]},
+        )
+
+    prompt = FakePromptSession(["/tools", "/mode", "/mode auto", "read demo.txt", "/exit"])
+    console, buffer = _console()
+    chat_ui.run_terminal_chat(
+        "http://127.0.0.1:8000/v1",
+        "key",
+        "qwen-coder",
+        workspace=tmp_path,
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+        console=console,
+        prompt_session_factory=lambda: prompt,
+    )
+    output = buffer.getvalue()
+    assert "Available tools" in output
+    assert "read_file" in output
+    assert "Current mode: ask" in output
+    assert "Switched to mode: auto" in output
+    assert "demo.txt" in output
+    assert "It says hello world." in output
