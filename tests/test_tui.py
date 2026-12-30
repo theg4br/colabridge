@@ -7,7 +7,7 @@ from colabridge.tools import ToolResult
 from colabridge.tui import _short_path, _TUIState
 
 
-def test_tui_state_welcome_and_commands(tmp_path: Path) -> None:
+def test_tui_state_phases_and_commands(tmp_path: Path) -> None:
     state = _TUIState(
         base_url="",
         api_key="",
@@ -17,26 +17,46 @@ def test_tui_state_welcome_and_commands(tmp_path: Path) -> None:
         system=None,
         session=None,
     )
-    rendered = "".join(text for _, text in state.render_transcript())
+    assert state.phase == "welcome"
+    assert state.connected is False
+    rendered = "".join(text for _, text in state.render_body())
     assert "No Colab GPU connected yet." in rendered
     assert "Connect to Colab" in rendered
     assert "rust" not in rendered.lower()
 
-    assert state.handle_command("/tools") == ""
-    assert "read_file" in "".join(text for _, text in state.render_transcript())
+    assert state.handle_command("/connect") == "pick_model"
+    assert state.phase == "pick_model"
+    first = state.current_preset()
+    state.move_picker(1)
+    assert state.current_preset() != first
+    picker_view = "".join(text for _, text in state.render_body())
+    assert "Choose a model" in picker_view
 
+    state.phase = "connecting"
+    state.push_log("Bootstrapping SSH + Tailscale...")
+    connecting_view = "".join(text for _, text in state.render_body())
+    assert "Bootstrapping SSH + Tailscale..." in connecting_view
+
+    state.mark_connected(
+        {
+            "base_url": "http://127.0.0.1:8000/v1",
+            "api_key": "sk-live",
+            "model": "Qwen/Qwen2.5-3B-Instruct",
+        }
+    )
+    assert state.phase == "chat"
+    assert state.connected is True
+
+    assert state.handle_command("/tools") == ""
+    assert "read_file" in "".join(text for _, text in state.render_body())
     assert state.handle_command("/mode auto") == ""
     assert state.mode == "auto"
-
     assert state.handle_command("/mode invalid") == ""
     assert state.mode == "auto"
-
     assert state.handle_command("/status") == ""
     assert state.handle_command("/help") == ""
     assert state.handle_command("/compact") == ""
     assert state.handle_command("/reset") == ""
-    assert state.handle_command("/connect") == "connect"
-    assert state.connect_requested is True
     assert state.handle_command("/exit") == "exit"
 
 
@@ -62,7 +82,7 @@ def test_tui_state_tool_card_diff_and_cwd(tmp_path: Path) -> None:
         backend="rust",
     )
     state.append_tool_card(call, result)
-    rendered = "".join(text for _, text in state.render_transcript())
+    rendered = "".join(text for _, text in state.render_body())
     assert "edit_file" in rendered
     assert "1.2ms" in rendered
     assert "+new" in rendered

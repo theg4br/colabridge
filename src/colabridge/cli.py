@@ -130,15 +130,9 @@ def _main_callback(
                             or ""
                         ),
                         session=active,
-                        on_connect=lambda: _run_start(),
                     )
                     return
-                run_fullscreen_tui(
-                    "",
-                    "",
-                    "not connected",
-                    on_connect=lambda: _run_start(),
-                )
+                run_fullscreen_tui("", "", "not connected")
                 return
         _run_start(
             host=env_host,
