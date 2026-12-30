@@ -20,6 +20,7 @@ from .config import (
     DEFAULT_LOCAL_PORT,
     DEFAULT_PRESET,
     DEFAULT_REMOTE_PORT,
+    DEFAULT_SSH_PORT,
     DEFAULT_STARTUP_TIMEOUT,
     PRESETS,
     resolve_model,
@@ -34,7 +35,7 @@ from .google_auth import (
     save_oauth_client_config,
 )
 from .serve import UpOptions, run_up
-from .state import load_connection, save_connection
+from .state import load_connection, load_tailscale_config, save_connection
 
 Emit = Callable[[str], None]
 
@@ -314,11 +315,37 @@ def _provision_cloud(
         )
         if spec is None:
             raise ColabridgeError(f"Unknown Colab runtime selection {selected!r}.")
-    result = ensure_cloud_connection(client, spec=spec, emit=emit)
+    env_transport = os.environ.get("COLABRIDGE_TRANSPORT", "").strip().lower()
+    env_ts_key = os.environ.get("COLABRIDGE_TAILSCALE_AUTHKEY", "").strip()
+    saved_ts = load_tailscale_config() or {}
+    saved_ts_key = saved_ts.get("authkey")
+    ts_key = (
+        env_ts_key
+        if env_ts_key
+        else (
+            saved_ts_key.strip()
+            if isinstance(saved_ts_key, str) and saved_ts_key.strip()
+            else None
+        )
+    )
+    use_tailscale = env_transport == "tailscale" or (not env_transport and bool(ts_key))
+    if use_tailscale and ts_key:
+        result = ensure_cloud_connection(
+            client,
+            spec=spec,
+            transport="tailscale",
+            tailscale_authkey=ts_key,
+            emit=emit,
+        )
+    else:
+        result = ensure_cloud_connection(client, spec=spec, emit=emit)
     meta = {
         "mode": "cloud",
         "gpu": result.spec.accelerator,
         "runtime": result.runtime.name,
+        "transport": result.connection.transport
+        or ("tailscale" if use_tailscale and ts_key else "cloudflared"),
+        "ssh_port": result.connection.ssh_port or DEFAULT_SSH_PORT,
     }
     return result.connection, meta
 
@@ -579,6 +606,8 @@ def _build_options(
         stop_on_exit=runtime.stop_on_exit,
         served_model_name=connection.served_model_name,
         cloudflared=cloudflared,
+        ssh_port=connection.ssh_port or DEFAULT_SSH_PORT,
+        transport=connection.transport or "cloudflared",
     )
 
 
