@@ -1,3 +1,3 @@
-"""colabridge: run models on Colab GPUs and reach them locally over an SSH tunnel."""
+"""colabridge package."""
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
