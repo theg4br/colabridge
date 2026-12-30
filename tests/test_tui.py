@@ -128,3 +128,17 @@ def test_tui_persistent_sessions_and_context_commands(
 
     assert state.handle_command("/delete 1") == ""
     assert "deleted session: First saved task" in "".join(text for _, text in state.render_body())
+
+
+def test_pick_local_port_falls_back_when_busy() -> None:
+    import socket
+
+    from colabridge.tui import _pick_local_port
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as busy:
+        busy.bind(("127.0.0.1", 0))
+        busy.listen(1)
+        busy_port = busy.getsockname()[1]
+        chosen = _pick_local_port(busy_port)
+        assert chosen != busy_port
+        assert chosen > 0
