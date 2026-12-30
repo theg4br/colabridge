@@ -34,6 +34,15 @@ from .cloud.colab_cloud import (
     eligible_gpu_specs,
     ensure_cloud_connection,
 )
+from .cloud.kaggle_cloud import (
+    DEFAULT_KAGGLE_SLUG,
+    KaggleCloudClient,
+    discover_kaggle_credentials_file,
+    load_kaggle_credentials,
+    provision_kaggle_connection,
+    read_kaggle_credentials_file,
+    save_kaggle_credentials,
+)
 from .cloud.notebook import write_notebook
 from .cloud.remote import logs_command
 from .core.config import (
@@ -80,6 +89,10 @@ cloud_app = typer.Typer(
     help="Manage Colab runtimes through the official Google Colab API."
 )
 app.add_typer(cloud_app, name="cloud")
+kaggle_app = typer.Typer(
+    help="Provision GPU bridge kernels on Kaggle (2x T4 / P100 free tier)."
+)
+app.add_typer(kaggle_app, name="kaggle")
 
 
 def handle_errors(func: Callable[..., Any]) -> Callable[..., Any]:
@@ -1055,6 +1068,128 @@ def presets() -> None:
             f"{name:<18} {preset_info.model:<44} {preset_info.max_model_len:<8} "
             f"{preset_info.gpu:<16} {preset_info.notes}{marker}"
         )
+
+
+@kaggle_app.command("auth")
+@handle_errors
+def kaggle_auth(
+    credentials_file: Optional[Path] = typer.Option(
+        None,
+        "--file",
+        help="Path to kaggle.json (auto-discovers ~/.kaggle or ~/Downloads if omitted).",
+    ),
+    status: bool = typer.Option(False, "--status", help="Show saved Kaggle credential status."),
+) -> None:
+    """Configure Kaggle API credentials (auto-discovers kaggle.json)."""
+    if status:
+        creds = load_kaggle_credentials()
+        if creds is None:
+            typer.echo("Kaggle credentials: not configured")
+            return
+        typer.echo(f"Kaggle credentials: configured (user {creds.username})")
+        return
+    target = credentials_file
+    if target is None:
+        target = discover_kaggle_credentials_file()
+    if target is None:
+        raise ColabridgeError(
+            "No kaggle.json found. Download it from https://www.kaggle.com/settings "
+            "(Create New Token) into ~/.kaggle/kaggle.json or ~/Downloads/kaggle.json."
+        )
+    creds = read_kaggle_credentials_file(target)
+    saved = save_kaggle_credentials(creds)
+    typer.echo(f"Saved Kaggle credentials for {creds.username} to {saved}.")
+
+
+@kaggle_app.command("status")
+@handle_errors
+def kaggle_status(
+    slug: str = typer.Option(DEFAULT_KAGGLE_SLUG, "--slug", help="Kaggle kernel slug."),
+) -> None:
+    """Show the status of your colabridge Kaggle GPU kernel."""
+    creds = load_kaggle_credentials()
+    if creds is None:
+        raise ColabridgeError("Kaggle is not configured. Run 'colabridge kaggle auth' first.")
+    client = KaggleCloudClient(creds)
+    try:
+        ref = f"{creds.username}/{slug}"
+        data = client.kernel_status(ref)
+        typer.echo(f"{ref}: {data.get('status') or 'unknown'}")
+    finally:
+        client.close()
+
+
+@kaggle_app.command("up")
+@handle_errors
+def kaggle_up(
+    gpu: str = typer.Option("T4", "--gpu", help="Kaggle GPU accelerator (T4 or P100)."),
+    slug: str = typer.Option(DEFAULT_KAGGLE_SLUG, "--slug", help="Kaggle kernel slug."),
+    transport: Optional[str] = typer.Option(
+        None,
+        "--transport",
+        envvar="COLABRIDGE_TRANSPORT",
+        help="SSH tunnel transport: tailscale or cloudflared.",
+    ),
+    tailscale_authkey: Optional[str] = typer.Option(
+        None,
+        "--tailscale-authkey",
+        envvar="COLABRIDGE_TAILSCALE_AUTHKEY",
+        help="Tailscale auth key (saved with mode 0600).",
+    ),
+    preset: Optional[str] = typer.Option(
+        DEFAULT_PRESET, "--preset", help="Model preset to serve via vLLM."
+    ),
+    local_port: int = typer.Option(DEFAULT_LOCAL_PORT, "--local-port", help="Local port."),
+    open_chat: bool = typer.Option(False, "--chat", help="Open agent UI once ready."),
+) -> None:
+    """Push a Kaggle GPU bridge kernel, connect over SSH, and serve a model with vLLM."""
+    creds = load_kaggle_credentials()
+    if creds is None:
+        found = discover_kaggle_credentials_file()
+        if found is None:
+            raise ColabridgeError(
+                "No kaggle.json found. Run 'colabridge kaggle auth' first."
+            )
+        creds = read_kaggle_credentials_file(found)
+        save_kaggle_credentials(creds)
+        typer.echo(f"Auto-imported Kaggle credentials from {found} (user {creds.username}).")
+
+    ts_key = _resolve_tailscale_authkey(tailscale_authkey)
+    mode = (transport or ("tailscale" if ts_key else "cloudflared")).strip().lower()
+    client = KaggleCloudClient(creds)
+    try:
+        kc = provision_kaggle_connection(
+            client,
+            gpu=gpu,
+            slug=slug,
+            transport=mode,
+            tailscale_authkey=ts_key,
+            emit=typer.echo,
+        )
+    finally:
+        client.close()
+
+    options = UpOptions(
+        host=kc.connection.host,
+        password=kc.connection.password,
+        preset=preset,
+        local_port=local_port,
+        transport=kc.connection.transport or mode,
+        ssh_port=kc.connection.ssh_port or DEFAULT_SSH_PORT,
+    )
+    on_ready = (
+        (
+            lambda session: run_terminal_chat(
+                session["base_url"],
+                session["api_key"],
+                session.get("served_model_name") or session["model"],
+                session=session,
+            )
+        )
+        if open_chat
+        else None
+    )
+    run_up(options, emit=typer.echo, on_ready=on_ready)
 
 
 @app.command()
