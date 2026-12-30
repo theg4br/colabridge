@@ -108,6 +108,7 @@ def _metadata_json(spec: ServerSpec) -> str:
 
 def gpu_info_command() -> str:
     return (
+        'LD_LIBRARY_PATH="/usr/lib64-nvidia:/usr/local/nvidia/lib64:${LD_LIBRARY_PATH:-}" '
         "nvidia-smi --query-gpu=name,memory.total --format=csv,noheader "
         "2>/dev/null || true"
     )

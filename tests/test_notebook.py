@@ -252,6 +252,7 @@ def test_tailscale_bootstrap_code_compiles_and_cleans_authkey() -> None:
 
     code = tailscale_bootstrap_code("tskey-auth-example", ssh_port=2223, hostname="colab-test")
     compile(code, "<tailscale_bootstrap>", "exec")
+    assert "import shutil" in code
     assert "--tun=userspace-networking" in code
     assert "key_file.unlink(missing_ok=True)" in code
     assert '"transport": "tailscale"' in code
