@@ -61,7 +61,7 @@ Fallbacks: saved connection profile, manual notebook + paste, explicit --host/--
 
 ## Related documentation
 
-- Feature details: `docs/features/cloud-api/overview.md`
-- Interactive wizard: `docs/features/interactive-onboarding/overview.md`
-- Local CLI: `docs/features/local-cli/overview.md`
-- Notebook/bootstrap reuse: `docs/features/colab-notebook/overview.md`
+- Feature details: `docs/features/cloud-api.md`
+- Interactive wizard: `docs/features/interactive-onboarding.md`
+- Local CLI: `docs/features/local-cli.md`
+- Notebook/bootstrap reuse: `docs/features/colab-notebook.md`

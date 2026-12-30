@@ -100,8 +100,8 @@ API) and consume that endpoint from their local machine over an SSH tunnel, usin
 
 Automatic runtime provisioning through the official Google Colab API + OAuth desktop flow
 (including `colabridge auth`, `up --gpu`, and the wizard's default cloud connection) is
-documented in `docs/phases/cloud-automation/overview.md` and
-`docs/features/cloud-api/overview.md`. The manual notebook flow remains supported.
+documented in `docs/phases/cloud-automation.md` and
+`docs/features/cloud-api.md`. The manual notebook flow remains supported.
 
 ## Security notes
 

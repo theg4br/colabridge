@@ -25,6 +25,6 @@ regressions and local setup problems are caught immediately before hitting a Col
 
 ## Related documentation
 
-- Feature details: `docs/features/doctor/overview.md`
-- Cloud API automation: `docs/features/cloud-api/overview.md`
-- Local CLI: `docs/features/local-cli/overview.md`
+- Feature details: `docs/features/doctor.md`
+- Cloud API automation: `docs/features/cloud-api.md`
+- Local CLI: `docs/features/local-cli.md`

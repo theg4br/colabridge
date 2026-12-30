@@ -94,7 +94,7 @@ The saved connection profile (`connection.json`, same directory and `0600`/`0700
 permissions) stores `host`, `password`, and the last chosen `preset` or `model` (plus
 cloud metadata when provisioned through the API). It lets the wizard offer to reuse the
 last connection and lets SSH commands fall back to it. See
-`docs/features/interactive-onboarding/overview.md`.
+`docs/features/interactive-onboarding.md`.
 
 OAuth configuration and tokens for the official Colab API are stored in
 `oauth_client.json` and `oauth_token.json` (same directory, mode `0600`). Environment

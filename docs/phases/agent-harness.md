@@ -20,5 +20,5 @@ local workspace using the model hosted on Google Colab.
 
 ## Related documentation
 
-- Feature details: `docs/features/agent-tools/overview.md`
-- Chat client: `docs/features/chat-client/overview.md`
+- Feature details: `docs/features/agent-tools.md`
+- Chat client: `docs/features/chat-client.md`

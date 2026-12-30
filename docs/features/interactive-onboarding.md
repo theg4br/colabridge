@@ -31,7 +31,7 @@ directly in an OpenCode-style terminal chat session.
         Leaving the paste blank falls back to separate host/password prompts (with validation
         and re-prompts).
 
-   See `docs/features/cloud-api/overview.md` for the OAuth and runtime provisioning details.
+   See `docs/features/cloud-api.md` for the OAuth and runtime provisioning details.
 2. **Model**:
    - Curated preset list with model ID, context length, target GPU and notes, defaulting to
      the last used preset or `qwen2.5-3b`.
