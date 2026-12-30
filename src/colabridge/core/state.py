@@ -14,6 +14,7 @@ CONNECTION_FILENAME = "connection.json"
 OAUTH_CLIENT_FILENAME = "oauth_client.json"
 OAUTH_TOKEN_FILENAME = "oauth_token.json"
 TAILSCALE_FILENAME = "tailscale.json"
+KAGGLE_FILENAME = "kaggle.json"
 
 
 def session_path() -> Path:
@@ -39,6 +40,11 @@ def oauth_token_path() -> Path:
 def tailscale_path() -> Path:
     """Path of the saved Tailscale configuration (e.g. auth key)."""
     return get_config_dir() / TAILSCALE_FILENAME
+
+
+def kaggle_path() -> Path:
+    """Path of the saved Kaggle API credentials."""
+    return get_config_dir() / KAGGLE_FILENAME
 
 
 def _write_private_json(path: Path, data: dict[str, Any]) -> Path:
@@ -126,6 +132,26 @@ def save_tailscale_config(data: dict[str, Any]) -> Path:
 def load_tailscale_config() -> dict[str, Any] | None:
     """Read saved Tailscale settings, if any."""
     return _read_json(tailscale_path())
+
+
+def save_kaggle_config(data: dict[str, Any]) -> Path:
+    """Persist Kaggle API credentials with owner-only permissions."""
+    return _write_private_json(kaggle_path(), data)
+
+
+def load_kaggle_config() -> dict[str, Any] | None:
+    """Read saved Kaggle API credentials, if any."""
+    return _read_json(kaggle_path())
+
+
+def clear_kaggle_config() -> bool:
+    """Delete saved Kaggle API credentials."""
+    path = kaggle_path()
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        return False
+    return True
 
 
 def clear_oauth_token() -> bool:

@@ -1,0 +1,413 @@
+"""Kaggle GPU kernel provider using the official Kaggle REST API v1."""
+
+from __future__ import annotations
+
+import json
+import os
+import secrets
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from ..core.config import DEFAULT_SSH_PORT
+from ..core.errors import ColabridgeError
+from ..core.state import load_kaggle_config, save_kaggle_config
+from .connection import ParsedConnection
+from .notebook_template import (
+    cloud_bootstrap_code,
+    code_cell,
+    tailscale_bootstrap_code,
+)
+
+KAGGLE_API_BASE = "https://www.kaggle.com/api/v1"
+DEFAULT_KAGGLE_SLUG = "colabridge-gpu-bridge"
+CONNECTION_JSON_PREFIX = "COLABRIDGE_CONNECTION_JSON:"
+Emit = Callable[[str], None]
+
+_ACCELERATOR_MAP = {
+    "T4": "nvidiaTeslaT4",
+    "T4X2": "nvidiaTeslaT4",
+    "P100": "nvidiaTeslaP100",
+}
+
+
+@dataclass(frozen=True)
+class KaggleCredentials:
+    """Kaggle API username and key."""
+
+    username: str
+    key: str
+
+
+@dataclass(frozen=True)
+class KaggleConnection:
+    """Active Kaggle kernel metadata plus parsed SSH connection details."""
+
+    ref: str
+    gpu: str
+    connection: ParsedConnection
+
+
+def read_kaggle_credentials_file(path: Path) -> KaggleCredentials:
+    """Parse and validate a ``kaggle.json`` credentials file."""
+    target = Path(path).expanduser()
+    try:
+        raw = target.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ColabridgeError(f"Could not read Kaggle credentials file {target}: {exc}") from exc
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ColabridgeError(f"Kaggle credentials file {target} is not valid JSON.") from exc
+    if not isinstance(payload, dict):
+        raise ColabridgeError(f"Kaggle credentials file {target} must contain a JSON object.")
+    username = str(payload.get("username") or "").strip()
+    key = str(payload.get("key") or "").strip()
+    if not username or not key:
+        raise ColabridgeError(
+            f"Kaggle credentials file {target} is missing 'username' or 'key'."
+        )
+    return KaggleCredentials(username=username, key=key)
+
+
+def _default_kaggle_search_dirs() -> tuple[Path, ...]:
+    home = Path.home()
+    return (
+        home / ".kaggle",
+        home / "Downloads",
+        home / "Desktop",
+        home,
+        Path.cwd(),
+    )
+
+
+def discover_kaggle_credentials_file(
+    search_dirs: tuple[Path, ...] | list[Path] | None = None,
+) -> Path | None:
+    """Find the newest valid ``kaggle.json`` file in common locations."""
+    dirs = tuple(search_dirs) if search_dirs is not None else _default_kaggle_search_dirs()
+    candidates: list[tuple[float, Path]] = []
+    seen: set[Path] = set()
+    for directory in dirs:
+        candidate = directory / "kaggle.json"
+        try:
+            if not candidate.is_file():
+                continue
+            resolved = candidate.resolve()
+            if resolved in seen:
+                continue
+            seen.add(resolved)
+            mtime = candidate.stat().st_mtime
+        except OSError:
+            continue
+        try:
+            read_kaggle_credentials_file(candidate)
+        except ColabridgeError:
+            continue
+        candidates.append((mtime, candidate))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    return candidates[0][1]
+
+
+def save_kaggle_credentials(creds: KaggleCredentials) -> Path:
+    """Persist Kaggle credentials with owner-only permissions."""
+    return save_kaggle_config({"username": creds.username, "key": creds.key})
+
+
+def load_kaggle_credentials() -> KaggleCredentials | None:
+    """Load Kaggle credentials from env vars, saved state, or ~/.kaggle/kaggle.json."""
+    env_user = os.environ.get("KAGGLE_USERNAME", "").strip()
+    env_key = os.environ.get("KAGGLE_KEY", "").strip()
+    if env_user and env_key:
+        return KaggleCredentials(username=env_user, key=env_key)
+    saved = load_kaggle_config() or {}
+    saved_user = str(saved.get("username") or "").strip()
+    saved_key = str(saved.get("key") or "").strip()
+    if saved_user and saved_key:
+        return KaggleCredentials(username=saved_user, key=saved_key)
+    default_file = Path.home() / ".kaggle" / "kaggle.json"
+    if default_file.is_file():
+        try:
+            return read_kaggle_credentials_file(default_file)
+        except ColabridgeError:
+            return None
+    return None
+
+
+def resolve_kaggle_accelerator(gpu: str) -> str:
+    """Map a user-friendly GPU name (T4, P100) to Kaggle's accelerator identifier."""
+    normalized = (gpu or "T4").strip().upper()
+    if normalized in _ACCELERATOR_MAP:
+        return _ACCELERATOR_MAP[normalized]
+    supported = ", ".join(sorted(_ACCELERATOR_MAP))
+    raise ColabridgeError(
+        f"Unsupported Kaggle GPU {gpu!r}. Supported: {supported}."
+    )
+
+
+def build_kaggle_notebook(
+    *,
+    ssh_port: int = DEFAULT_SSH_PORT,
+    transport: str = "tailscale",
+    tailscale_authkey: str | None = None,
+    password: str | None = None,
+    keep_alive_seconds: int = 3600 * 8,
+) -> dict[str, Any]:
+    """Build a Kaggle GPU notebook that starts SSH + tunnel and prints connection JSON."""
+    session_password = password or secrets.token_urlsafe(12)
+    mode = transport.strip().lower()
+    if mode == "tailscale":
+        if not tailscale_authkey:
+            raise ColabridgeError(
+                "Tailscale transport on Kaggle requires --tailscale-authkey "
+                "(or a saved key from a previous run)."
+            )
+        bootstrap = tailscale_bootstrap_code(
+            authkey=tailscale_authkey,
+            ssh_port=ssh_port,
+        )
+    else:
+        bootstrap = cloud_bootstrap_code(ssh_port=ssh_port)
+
+    runner_code = (
+        "import json, os, time\n"
+        f"{bootstrap}\n"
+        f"_pwd = {session_password!r}\n"
+        "os.environ['COLABRIDGE_PASSWORD'] = _pwd\n"
+        "payload = {'host': globals().get('COLABRIDGE_HOST') or os.environ.get('COLABRIDGE_HOST'), "
+        f"'password': _pwd, 'ssh_port': {int(ssh_port)}, 'transport': {mode!r}}}\n"
+        f"print({CONNECTION_JSON_PREFIX!r} + json.dumps(payload), flush=True)\n"
+        f"time.sleep({int(keep_alive_seconds)})\n"
+    )
+    return {
+        "cells": [code_cell(runner_code)],
+        "metadata": {
+            "kernelspec": {
+                "display_name": "Python 3",
+                "language": "python",
+                "name": "python3",
+            },
+            "language_info": {"name": "python", "version": "3.10"},
+        },
+        "nbformat": 4,
+        "nbformat_minor": 5,
+    }
+
+
+def build_kaggle_metadata(
+    username: str,
+    *,
+    slug: str = DEFAULT_KAGGLE_SLUG,
+    gpu: str = "T4",
+    title: str = "colabridge GPU Bridge",
+    is_private: bool = True,
+) -> dict[str, Any]:
+    """Build ``kernel-metadata.json`` payload for Kaggle's kernels/push API."""
+    clean_slug = slug.strip().lower()
+    return {
+        "id": f"{username}/{clean_slug}",
+        "title": title,
+        "code_file": f"{clean_slug}.ipynb",
+        "language": "python",
+        "kernel_type": "notebook",
+        "is_private": is_private,
+        "enable_gpu": True,
+        "enable_internet": True,
+        "accelerator": resolve_kaggle_accelerator(gpu),
+        "dataset_sources": [],
+        "competition_sources": [],
+        "kernel_sources": [],
+    }
+
+
+def parse_connection_from_output(text: str) -> ParsedConnection | None:
+    """Extract a ``ParsedConnection`` from Kaggle kernel stdout/log output."""
+    for line in (text or "").splitlines():
+        if CONNECTION_JSON_PREFIX not in line:
+            continue
+        raw = line.split(CONNECTION_JSON_PREFIX, 1)[1].strip()
+        try:
+            payload = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(payload, dict):
+            continue
+        host = str(payload.get("host") or "").strip()
+        password = str(payload.get("password") or "").strip()
+        if not host or not password:
+            continue
+        raw_port = payload.get("ssh_port")
+        ssh_port = int(raw_port) if isinstance(raw_port, (int, float)) else DEFAULT_SSH_PORT
+        transport = str(payload.get("transport") or "cloudflared").strip().lower()
+        return ParsedConnection(
+            host=host,
+            password=password,
+            ssh_port=ssh_port,
+            transport=transport,
+        )
+    return None
+
+
+class KaggleCloudClient:
+    """Minimal httpx client for Kaggle REST API v1 kernel lifecycle."""
+
+    def __init__(
+        self,
+        credentials: KaggleCredentials,
+        *,
+        base_url: str = KAGGLE_API_BASE,
+        http_client: httpx.Client | None = None,
+        timeout: float = 30.0,
+    ) -> None:
+        self.credentials = credentials
+        self.base_url = base_url.rstrip("/")
+        self.timeout = timeout
+        self._owns_client = http_client is None
+        self._client = http_client or httpx.Client(timeout=timeout)
+
+    def close(self) -> None:
+        if self._owns_client:
+            self._client.close()
+
+    def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: dict[str, Any] | None = None,
+        json_body: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        url = f"{self.base_url}{path}"
+        try:
+            response = self._client.request(
+                method,
+                url,
+                params=params,
+                json=json_body,
+                auth=(self.credentials.username, self.credentials.key),
+                timeout=self.timeout,
+            )
+        except httpx.HTTPError as exc:
+            raise ColabridgeError(f"Could not reach Kaggle API: {exc}") from exc
+        if response.status_code >= 400:
+            detail = response.text.strip()[:300]
+            raise ColabridgeError(
+                f"Kaggle API {method} {path} failed ({response.status_code}): {detail}"
+            )
+        if not response.text.strip():
+            return {}
+        try:
+            data = response.json()
+        except ValueError:
+            return {"raw": response.text}
+        return data if isinstance(data, dict) else {"data": data}
+
+    def push_kernel(self, metadata: dict[str, Any], notebook: dict[str, Any]) -> str:
+        """Push a GPU notebook kernel to Kaggle and return its ``user/slug`` ref."""
+        payload = {
+            **metadata,
+            "text": json.dumps(notebook),
+        }
+        data = self._request("POST", "/kernels/push", json_body=payload)
+        if data.get("error"):
+            raise ColabridgeError(f"Kaggle kernel push failed: {data['error']}")
+        ref = str(data.get("ref") or metadata.get("id") or "").strip()
+        if not ref:
+            raise ColabridgeError("Kaggle kernel push did not return a kernel ref.")
+        return ref
+
+    def kernel_status(self, ref: str) -> dict[str, Any]:
+        """Return status payload for ``username/slug``."""
+        owner, slug = _split_ref(ref)
+        return self._request(
+            "GET",
+            "/kernels/status",
+            params={"userName": owner, "kernelSlug": slug},
+        )
+
+    def kernel_output(self, ref: str) -> dict[str, Any]:
+        """Return output/log payload for ``username/slug``."""
+        owner, slug = _split_ref(ref)
+        return self._request(
+            "GET",
+            "/kernels/output",
+            params={"userName": owner, "kernelSlug": slug},
+        )
+
+
+def _split_ref(ref: str) -> tuple[str, str]:
+    parts = (ref or "").strip().split("/")
+    if len(parts) != 2 or not parts[0] or not parts[1]:
+        raise ColabridgeError(f"Invalid Kaggle kernel ref {ref!r}; expected 'username/slug'.")
+    return parts[0], parts[1]
+
+
+def wait_for_kaggle_connection(
+    client: KaggleCloudClient,
+    ref: str,
+    *,
+    timeout: float = 300.0,
+    poll_interval: float = 5.0,
+    emit: Emit = print,
+) -> ParsedConnection:
+    """Poll a running Kaggle kernel until SSH connection JSON appears in logs."""
+    deadline = time.monotonic() + timeout
+    last_status = ""
+    while True:
+        status_data = client.kernel_status(ref)
+        status = str(status_data.get("status") or "").lower()
+        if status and status != last_status:
+            emit(f"Kaggle kernel {ref}: {status}")
+            last_status = status
+        if "error" in status or "cancel" in status:
+            msg = str(status_data.get("failureMessage") or status)
+            raise ColabridgeError(f"Kaggle kernel {ref} failed: {msg}")
+        output_data = client.kernel_output(ref)
+        log_text = str(output_data.get("log") or output_data.get("raw") or "")
+        parsed = parse_connection_from_output(log_text)
+        if parsed is not None:
+            return parsed
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise ColabridgeError(
+                f"Timed out waiting for SSH connection from Kaggle kernel {ref}."
+            )
+        time.sleep(min(poll_interval, remaining))
+
+
+def provision_kaggle_connection(
+    client: KaggleCloudClient,
+    *,
+    gpu: str = "T4",
+    slug: str = DEFAULT_KAGGLE_SLUG,
+    transport: str = "tailscale",
+    tailscale_authkey: str | None = None,
+    ssh_port: int = DEFAULT_SSH_PORT,
+    timeout: float = 300.0,
+    poll_interval: float = 5.0,
+    emit: Emit = print,
+) -> KaggleConnection:
+    """Push a Kaggle GPU bridge kernel and wait until its SSH tunnel is live."""
+    metadata = build_kaggle_metadata(client.credentials.username, slug=slug, gpu=gpu)
+    notebook = build_kaggle_notebook(
+        ssh_port=ssh_port,
+        transport=transport,
+        tailscale_authkey=tailscale_authkey,
+    )
+    emit(f"Pushing Kaggle GPU kernel ({gpu}, transport={transport})...")
+    ref = client.push_kernel(metadata, notebook)
+    emit(f"Kaggle kernel started: {ref}")
+    conn = wait_for_kaggle_connection(
+        client,
+        ref,
+        timeout=timeout,
+        poll_interval=poll_interval,
+        emit=emit,
+    )
+    return KaggleConnection(ref=ref, gpu=gpu.upper(), connection=conn)
