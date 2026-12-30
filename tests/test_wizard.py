@@ -579,6 +579,8 @@ def test_run_wizard_cloud_flow_selects_gpu_and_saves_cloud_profile(
         "gpu": "L4",
         "runtime": "runtimes/colabridge-test",
         "preset": "qwen2.5-1.5b",
+        "transport": "cloudflared",
+        "ssh_port": 2223,
     }
 
 
