@@ -18,7 +18,6 @@ from .tools import (
     ToolResult,
     ToolSpec,
     WorkspaceContext,
-    active_backend,
     close_rust_daemon,
 )
 
@@ -74,7 +73,6 @@ class _TUIState:
 
     def _add_welcome(self) -> None:
         self.entries.append([("class:brand", _WORDMARK + "\n")])
-        engine = active_backend()
         if self.base_url:
             conn_style = "class:ok"
             conn_text = f"connected · {self.model} · {self.base_url}"
@@ -88,7 +86,7 @@ class _TUIState:
                 ("class:dim", f"  workspace  {self.context.root}\n"),
                 (
                     "class:dim",
-                    f"  harness    {self.mode} · {len(DEFAULT_TOOLS)} tools · engine:{engine}\n",
+                    f"  harness    {self.mode} · {len(DEFAULT_TOOLS)} tools\n",
                 ),
                 (
                     "class:muted",
@@ -163,9 +161,7 @@ class _TUIState:
                 self.append_note("nothing to compact yet.")
             return ""
         if cmd == "/tools":
-            frags: list[tuple[str, str]] = [
-                ("class:brand", f"  tools (engine:{active_backend()})\n")
-            ]
+            frags: list[tuple[str, str]] = [("class:brand", "  tools\n")]
             for tool in DEFAULT_TOOLS:
                 policy = "approval" if tool.requires_approval else "auto"
                 p_style = "class:amber" if tool.requires_approval else "class:ok"
@@ -210,7 +206,7 @@ class _TUIState:
             lines = [
                 f"model     {self.model if self.base_url else 'offline'}",
                 f"workspace {self.context.root}",
-                f"mode      {self.mode} · engine:{active_backend()}",
+                f"mode      {self.mode}",
                 f"turns     {turns}",
             ]
             if self.session and self.session.get("gpu"):
@@ -222,7 +218,7 @@ class _TUIState:
                 ("class:brand", "  commands\n"),
                 ("class:muted", "    /connect              attach a Colab GPU model\n"),
                 ("class:muted", "    /mode ask|auto|chat   switch harness permission mode\n"),
-                ("class:muted", "    /tools                list workspace tools & engine\n"),
+                ("class:muted", "    /tools                list workspace tools\n"),
                 ("class:muted", "    /cwd [path]           show or change workspace\n"),
                 ("class:muted", "    /compact              trim older tool outputs\n"),
                 ("class:muted", "    /status               show session & engine status\n"),
@@ -354,13 +350,11 @@ def run_fullscreen_tui(
                     "[y] allow  [a] always  [n] deny ",
                 )
             ]
-        engine = active_backend()
         model_label = state.model if state.base_url else "not connected"
         tool_count = len(DEFAULT_TOOLS) if state.mode != "chat" else 0
         return [
             ("class:composer-mode", f" {state.mode.capitalize()} "),
-            ("class:composer-meta", f"· {model_label} · {tool_count} tools · "),
-            ("class:composer-engine", f"{engine} "),
+            ("class:composer-meta", f"· {model_label} · {tool_count} tools "),
         ]
 
     def _status_left() -> list[tuple[str, str]]:
@@ -452,8 +446,7 @@ def run_fullscreen_tui(
                 elapsed = time.perf_counter() - turn_start
                 if tool_count > 0:
                     state.append_note(
-                        f"done in {elapsed:.2f}s · {tool_count} tool call(s) "
-                        f"· engine:{active_backend()}"
+                        f"done in {elapsed:.2f}s · {tool_count} tool call(s)"
                     )
         except ColabridgeError as exc:
             with state.lock:
