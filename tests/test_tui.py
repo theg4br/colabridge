@@ -90,3 +90,41 @@ def test_tui_state_tool_card_diff_and_cwd(tmp_path: Path) -> None:
     assert state.handle_command(f"/cwd {sub}") == ""
     assert state.context.root == sub.resolve()
     assert _short_path(Path.home() / "demo").startswith("~/")
+
+
+def test_tui_persistent_sessions_and_context_commands(
+    monkeypatch: object, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("COLABRIDGE_CONFIG_DIR", str(tmp_path / "cfg"))  # type: ignore[attr-defined]
+    (tmp_path / "README.md").write_text("# Hello\n", encoding="utf-8")
+    state = _TUIState(
+        base_url="http://127.0.0.1:8000/v1",
+        api_key="sk-test",
+        model="qwen2.5-3b",
+        mode="ask",
+        workspace=tmp_path,
+        system=None,
+        session=None,
+    )
+    state.messages.append({"role": "user", "content": "First saved task"})
+    state.messages.append({"role": "assistant", "content": "Completed first task."})
+    state.persist_session()
+    first_id = state.chat_session.id
+
+    assert state.handle_command("/context") == ""
+    ctx_view = "".join(text for _, text in state.render_body())
+    assert "README.md" in ctx_view
+    assert "tokens" in ctx_view
+
+    assert state.handle_command("/new") == ""
+    assert state.chat_session.id != first_id
+
+    assert state.handle_command("/sessions") == ""
+    assert "First saved task" in "".join(text for _, text in state.render_body())
+
+    assert state.handle_command("/load 1") == ""
+    assert state.chat_session.id == first_id
+    assert "resumed: First saved task" in "".join(text for _, text in state.render_body())
+
+    assert state.handle_command("/delete 1") == ""
+    assert "deleted session: First saved task" in "".join(text for _, text in state.render_body())

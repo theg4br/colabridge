@@ -13,6 +13,7 @@ import httpx
 
 from .chat import _extract_error_message
 from .errors import ColabridgeError
+from .sessions import load_workspace_context
 from .tools import (
     DEFAULT_TOOLS,
     TOOL_MAP,
@@ -65,6 +66,9 @@ def build_agent_system_prompt(context: WorkspaceContext, extra_system: str | Non
     for tool in DEFAULT_TOOLS:
         flag = " [approval]" if tool.requires_approval else ""
         lines.append(f"- {tool.name}{flag}: {tool.description}")
+    ws_ctx, _loaded = load_workspace_context(context.root)
+    if ws_ctx:
+        lines.extend(["", "Project context:", ws_ctx])
     if extra_system and extra_system.strip():
         lines.extend(["", "Additional instructions:", extra_system.strip()])
     return "\n".join(lines)

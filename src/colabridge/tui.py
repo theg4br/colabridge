@@ -21,6 +21,17 @@ from .config import DEFAULT_PRESET, DEFAULT_SSH_PORT, PRESETS
 from .errors import ColabridgeError
 from .google_auth import ensure_google_auth, load_oauth_client_config
 from .serve import UpOptions, run_up
+from .sessions import (
+    ChatSession,
+    create_chat_session,
+    delete_chat_session,
+    estimate_tokens,
+    format_tokens,
+    list_chat_sessions,
+    load_chat_session,
+    load_workspace_context,
+    save_chat_session,
+)
 from .state import load_connection, load_tailscale_config, save_connection
 from .tools import (
     DEFAULT_TOOLS,
@@ -78,9 +89,54 @@ class _TUIState:
         self.connect_error: str = ""
         self.selected_preset: str = DEFAULT_PRESET
         self.shutdown_event = threading.Event()
+        self.chat_session: ChatSession = create_chat_session(
+            model=model,
+            workspace=self.context.root,
+            mode=mode,
+            messages=self.messages,
+        )
 
         if self.phase == "chat":
             self._add_chat_welcome()
+
+    def persist_session(self) -> None:
+        """Save the active chat session when it has at least one user turn."""
+        if not any(m.get("role") == "user" for m in self.messages):
+            return
+        self.chat_session.model = self.model
+        self.chat_session.workspace = str(self.context.root)
+        self.chat_session.mode = self.mode
+        self.chat_session.messages = list(self.messages)
+        try:
+            save_chat_session(self.chat_session)
+        except OSError:
+            pass
+
+    def _start_new_session(self) -> None:
+        with self.lock:
+            self.messages = self._initial_messages()
+            self.chat_session = create_chat_session(
+                model=self.model,
+                workspace=self.context.root,
+                mode=self.mode,
+                messages=self.messages,
+            )
+            self._add_chat_welcome()
+
+    def _resolve_session_ref(self, ref: str) -> ChatSession | None:
+        sessions = list_chat_sessions(limit=50)
+        if ref.isdigit():
+            idx = int(ref) - 1
+            if 0 <= idx < len(sessions):
+                return sessions[idx]
+            return None
+        direct = load_chat_session(ref)
+        if direct is not None:
+            return direct
+        for item in sessions:
+            if item.id.startswith(ref) or ref.lower() in item.title.lower():
+                return item
+        return None
 
     @property
     def connected(self) -> bool:
@@ -181,10 +237,81 @@ class _TUIState:
         if cmd == "/connect":
             self.phase = "pick_model"
             return "pick_model"
-        if cmd in ("/reset", "/clear"):
+        if cmd in ("/reset", "/clear", "/new"):
+            self._start_new_session()
+            return ""
+        if cmd == "/sessions":
+            saved = list_chat_sessions(limit=15)
+            if not saved:
+                self.append_note("no saved sessions yet.")
+                return ""
+            frags = [("class:brand", "  saved sessions\n")]
+            for idx, item in enumerate(saved, start=1):
+                mark = "●" if item.id == self.chat_session.id else " "
+                frags.append(("class:amber", f"  {mark} {idx:>2}. "))
+                frags.append(("class:fg", f"{item.title:<34}"))
+                frags.append(
+                    ("class:muted", f" {item.turns} turns · {item.model or 'offline'}\n")
+                )
+            frags.append(("class:muted", "  use /load <number> or /delete <number>\n"))
+            self.append_entry(frags)
+            return ""
+        if cmd == "/load":
+            if not arg:
+                self.append_note("usage: /load <number or session-id>", "class:amber")
+                return ""
+            target = self._resolve_session_ref(arg)
+            if target is None:
+                self.append_note(f"session not found: {arg}", "class:err")
+                return ""
             with self.lock:
-                self.messages = self._initial_messages()
-                self._add_chat_welcome()
+                self.chat_session = target
+                self.messages = list(target.messages)
+                self.mode = target.mode if target.mode in VALID_MODES else self.mode
+                self.entries.clear()
+                self.entries.append([("class:brand", _WORDMARK + "\n")])
+                self.entries.append(
+                    [("class:ok", f"  resumed: {target.title} ({target.turns} turns)\n")]
+                )
+                for msg in self.messages:
+                    role = msg.get("role")
+                    content = msg.get("content")
+                    if role == "user" and isinstance(content, str):
+                        self.entries.append(
+                            [("class:brand", "  ┃ "), ("class:fg", content + "\n")]
+                        )
+                    elif role == "assistant" and isinstance(content, str) and content.strip():
+                        self.entries.append(
+                            [
+                                ("class:brand", "  ▸ colabridge\n"),
+                                ("class:fg", "    " + content.replace("\n", "\n    ") + "\n"),
+                            ]
+                        )
+            return ""
+        if cmd == "/delete":
+            if not arg:
+                self.append_note("usage: /delete <number or session-id>", "class:amber")
+                return ""
+            target = self._resolve_session_ref(arg)
+            if target is None:
+                self.append_note(f"session not found: {arg}", "class:err")
+                return ""
+            delete_chat_session(target.id)
+            self.append_note(f"deleted session: {target.title}", "class:ok")
+            return ""
+        if cmd == "/context":
+            _ctx_text, loaded_files = load_workspace_context(self.context.root)
+            toks = format_tokens(estimate_tokens(self.messages))
+            files_label = ", ".join(loaded_files) if loaded_files else "none"
+            self.append_entry(
+                [
+                    ("class:brand", "  context\n"),
+                    ("class:fg", f"    session   {self.chat_session.title}\n"),
+                    ("class:fg", f"    files     {files_label}\n"),
+                    ("class:fg", f"    messages  {len(self.messages)} (~{toks} tokens)\n"),
+                    ("class:fg", f"    workspace {self.context.root}\n"),
+                ]
+            )
             return ""
         if cmd == "/compact":
             with self.lock:
@@ -251,6 +378,11 @@ class _TUIState:
             self.append_entry(
                 [
                     ("class:brand", "  commands\n"),
+                    ("class:muted", "    /new                  start a new chat session\n"),
+                    ("class:muted", "    /sessions             list saved chat sessions\n"),
+                    ("class:muted", "    /load <n>             resume a saved session\n"),
+                    ("class:muted", "    /delete <n>           delete a saved session\n"),
+                    ("class:muted", "    /context              show loaded context & tokens\n"),
                     ("class:muted", "    /mode ask|auto|chat   switch permission mode\n"),
                     ("class:muted", "    /tools                list workspace tools\n"),
                     ("class:muted", "    /cwd [path]           show or change workspace\n"),
@@ -544,7 +676,8 @@ def run_fullscreen_tui(
         if state.phase == "error":
             return [("class:statusbar", "Enter retry  ·  q quit ")]
         turns = sum(1 for m in state.messages if m.get("role") == "user")
-        return [("class:statusbar", f"{turns} turns  ·  /help  ·  ctrl+d exit ")]
+        toks = format_tokens(estimate_tokens(state.messages))
+        return [("class:statusbar", f"~{toks} tok  ·  {turns} turns  ·  /sessions  ·  /help ")]
 
     def _submit_worker(user_text: str, app: Application[Any]) -> None:
         snapshot_len = len(state.messages)
@@ -573,6 +706,7 @@ def run_fullscreen_tui(
                         ("class:fg", "    " + reply.replace("\n", "\n    ") + "\n"),
                     ]
                 )
+                state.persist_session()
             else:
                 def _on_delta(chunk: str) -> None:
                     with state.lock:
@@ -624,6 +758,7 @@ def run_fullscreen_tui(
                     approve_fn=_approve,
                 )
                 state.mode = new_mode
+                state.persist_session()
                 elapsed = time.perf_counter() - turn_start
                 if tool_count > 0:
                     state.append_note(f"done in {elapsed:.2f}s · {tool_count} tool call(s)")
