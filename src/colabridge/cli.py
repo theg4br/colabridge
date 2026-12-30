@@ -111,14 +111,33 @@ def _main_callback(
         is_eager=True,
         help="Show the version and exit.",
     ),
+    workspace_dir: Optional[Path] = typer.Option(
+        None,
+        "--dir",
+        "-C",
+        help="Start the colabridge UI in a specific workspace directory.",
+    ),
+    no_dir: bool = typer.Option(
+        False,
+        "--no-dir",
+        help="Start without a workspace directory (pure chat mode, no file tools).",
+    ),
 ) -> None:
     """colabridge: Colab GPU models behind a local OpenAI-compatible endpoint."""
     if ctx.invoked_subcommand is None:
+        if workspace_dir is not None and not workspace_dir.expanduser().is_dir():
+            typer.echo(f"Error: Not a directory: {workspace_dir}", err=True)
+            raise typer.Exit(code=1)
         env_host = os.environ.get("COLABRIDGE_HOST")
         env_password = os.environ.get("COLABRIDGE_PASSWORD")
         env_gpu = os.environ.get("COLABRIDGE_GPU")
         if not (env_host or env_password or env_gpu):
             if sys.stdin.isatty() and sys.stdout.isatty():
+                resolved_ws = (
+                    None
+                    if no_dir
+                    else (workspace_dir.expanduser() if workspace_dir else None)
+                )
                 active = load_session()
                 if active and active.get("base_url") and active.get("api_key"):
                     run_fullscreen_tui(
@@ -130,9 +149,17 @@ def _main_callback(
                             or ""
                         ),
                         session=active,
+                        workspace=resolved_ws,
+                        no_dir=no_dir,
                     )
                     return
-                run_fullscreen_tui("", "", "not connected")
+                run_fullscreen_tui(
+                    "",
+                    "",
+                    "not connected",
+                    workspace=resolved_ws,
+                    no_dir=no_dir,
+                )
                 return
         _run_start(
             host=env_host,
