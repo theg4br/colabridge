@@ -68,6 +68,7 @@ class UpOptions:
     cloudflared: str | None = None
     ssh_port: int = DEFAULT_SSH_PORT
     transport: str = "cloudflared"
+    hf_cache_dir: str | None = None
 
 
 @dataclass(frozen=True)
@@ -314,6 +315,7 @@ def run_up(
                 hf_token=options.hf_token,
                 served_model_name=options.served_model_name,
                 remote_dir=options.remote_dir,
+                hf_cache_dir=options.hf_cache_dir,
             )
             emit(f"Starting {model} on the Colab GPU (remote port {options.remote_port})...")
             result = ssh.run(start_server_command(spec))

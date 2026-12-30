@@ -265,3 +265,15 @@ def test_parse_server_metadata_valid_minimal() -> None:
     info = parse_server_metadata('{"model": "m", "port": 8000, "api_key": "k"}')
     assert info == RemoteServerInfo(model="m", port=8000, api_key="k")
     assert info.served_name == "m"
+
+
+def test_start_server_command_configures_drive_or_explicit_cache() -> None:
+    auto_cmd = start_server_command(_spec())
+    assert 'if [ -d "/content/drive/MyDrive" ]; then' in auto_cmd
+    assert "export HF_HOME=/content/drive/MyDrive/colabridge/cache/hf" in auto_cmd
+    assert "export VLLM_CACHE_ROOT=/content/drive/MyDrive/colabridge/cache/vllm" in auto_cmd
+
+    explicit_cmd = start_server_command(_spec(hf_cache_dir="/content/custom cache"))
+    assert "mkdir -p '/content/custom cache'/hf '/content/custom cache'/vllm" in explicit_cmd
+    assert "export HF_HOME='/content/custom cache'/hf" in explicit_cmd
+    assert "export VLLM_CACHE_ROOT='/content/custom cache'/vllm" in explicit_cmd
