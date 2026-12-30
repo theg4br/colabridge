@@ -18,6 +18,14 @@ from ..cloud.colab_cloud import (
     eligible_gpu_specs,
     ensure_cloud_connection,
 )
+from ..cloud.kaggle_cloud import (
+    KaggleCloudClient,
+    discover_kaggle_credentials_file,
+    load_kaggle_credentials,
+    provision_kaggle_connection,
+    read_kaggle_credentials_file,
+    save_kaggle_credentials,
+)
 from ..core.config import DEFAULT_LOCAL_PORT, DEFAULT_SSH_PORT
 from ..core.errors import ColabridgeError
 from ..core.state import load_connection, load_tailscale_config, save_connection
@@ -36,18 +44,82 @@ def pick_local_port(preferred: int = DEFAULT_LOCAL_PORT) -> int:
     return preferred
 
 
+def _resolve_tailscale_key() -> tuple[bool, str | None]:
+    env_transport = os.environ.get("COLABRIDGE_TRANSPORT", "").strip().lower()
+    env_ts_key = os.environ.get("COLABRIDGE_TAILSCALE_AUTHKEY", "").strip()
+    saved_ts = load_tailscale_config() or {}
+    raw_ts = saved_ts.get("authkey")
+    ts_key = env_ts_key or (
+        raw_ts.strip() if isinstance(raw_ts, str) and raw_ts.strip() else None
+    )
+    use_tailscale = env_transport == "tailscale" or (not env_transport and bool(ts_key))
+    return use_tailscale, ts_key
+
+
+def _connect_kaggle(state: Any, preset_name: str, emit: Any, app: Any) -> None:
+    creds = load_kaggle_credentials()
+    if creds is None:
+        found = discover_kaggle_credentials_file()
+        if found is not None:
+            creds = read_kaggle_credentials_file(found)
+            save_kaggle_credentials(creds)
+            emit(f"Auto-imported Kaggle credentials from {found} (user {creds.username}).")
+    if creds is None:
+        raise ColabridgeError(
+            "No kaggle.json found. Download it from https://www.kaggle.com/settings "
+            "into ~/.kaggle/kaggle.json or ~/Downloads/kaggle.json."
+        )
+    use_tailscale, ts_key = _resolve_tailscale_key()
+    transport = "tailscale" if (use_tailscale and ts_key) else "cloudflared"
+    client = KaggleCloudClient(creds)
+    try:
+        kc = provision_kaggle_connection(
+            client,
+            gpu="T4",
+            transport=transport,
+            tailscale_authkey=ts_key,
+            emit=emit,
+        )
+    finally:
+        client.close()
+
+    options = UpOptions(
+        host=kc.connection.host,
+        password=kc.connection.password,
+        preset=preset_name,
+        local_port=pick_local_port(DEFAULT_LOCAL_PORT),
+        transport=kc.connection.transport or transport,
+        ssh_port=kc.connection.ssh_port or DEFAULT_SSH_PORT,
+    )
+
+    def on_ready(session: dict[str, Any]) -> None:
+        state.mark_connected(session)
+        app.invalidate()
+        state.shutdown_event.wait()
+
+    run_up(
+        options,
+        emit=emit,
+        on_ready=on_ready,
+        wait_forever=lambda: state.shutdown_event.wait(),
+    )
+
+
 def auto_connect_worker(
     state: Any,
     preset_name: str,
     app: Any,
 ) -> None:
-    """Provision/reuse Colab GPU, start vLLM, and attach live session in-place."""
+    """Provision/reuse Colab or Kaggle GPU, start vLLM, and attach live session in-place."""
 
     def emit(line: str) -> None:
         state.push_log(line)
         app.invalidate()
 
     try:
+        if getattr(state, "provider", "colab") == "kaggle":
+            _connect_kaggle(state, preset_name, emit, app)
+            return
         config = load_oauth_client_config()
         if config is None:
             found = discover_client_secrets_file()
@@ -68,14 +140,7 @@ def auto_connect_worker(
             raise ColabridgeError("No eligible Colab GPU specs available for your account.")
         spec = next((s for s in eligible if s.accelerator.upper() == "T4"), eligible[0])
 
-        env_transport = os.environ.get("COLABRIDGE_TRANSPORT", "").strip().lower()
-        env_ts_key = os.environ.get("COLABRIDGE_TAILSCALE_AUTHKEY", "").strip()
-        saved_ts = load_tailscale_config() or {}
-        raw_ts = saved_ts.get("authkey")
-        ts_key = env_ts_key or (
-            raw_ts.strip() if isinstance(raw_ts, str) and raw_ts.strip() else None
-        )
-        use_tailscale = env_transport == "tailscale" or (not env_transport and bool(ts_key))
+        use_tailscale, ts_key = _resolve_tailscale_key()
 
         if use_tailscale and ts_key:
             cloud = ensure_cloud_connection(
