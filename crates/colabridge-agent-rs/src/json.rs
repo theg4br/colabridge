@@ -46,7 +46,7 @@ impl Json {
     }
 
     pub fn to_json_string(&self) -> String {
-        let mut out = String::new();
+        let mut out = String::with_capacity(64);
         self.write_to(&mut out);
         out
     }
@@ -112,10 +112,13 @@ fn write_escaped_string(s: &str, out: &mut String) {
     out.push('"');
 }
 
+const MAX_JSON_DEPTH: usize = 64;
+
 pub fn parse(input: &str) -> Result<Json, String> {
     let mut parser = Parser {
         bytes: input.as_bytes(),
         pos: 0,
+        depth: 0,
     };
     parser.skip_ws();
     let value = parser.parse_value()?;
@@ -129,6 +132,7 @@ pub fn parse(input: &str) -> Result<Json, String> {
 struct Parser<'a> {
     bytes: &'a [u8],
     pos: usize,
+    depth: usize,
 }
 
 impl<'a> Parser<'a> {
@@ -276,11 +280,16 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_array(&mut self) -> Result<Json, String> {
+        self.depth += 1;
+        if self.depth > MAX_JSON_DEPTH {
+            return Err("JSON nesting depth exceeded".to_string());
+        }
         self.bump(); // '['
         let mut items = Vec::new();
         self.skip_ws();
         if self.peek() == Some(b']') {
             self.bump();
+            self.depth -= 1;
             return Ok(Json::Array(items));
         }
         loop {
@@ -288,18 +297,26 @@ impl<'a> Parser<'a> {
             self.skip_ws();
             match self.bump() {
                 Some(b',') => continue,
-                Some(b']') => return Ok(Json::Array(items)),
+                Some(b']') => {
+                    self.depth -= 1;
+                    return Ok(Json::Array(items));
+                }
                 _ => return Err("expected ',' or ']' in array".to_string()),
             }
         }
     }
 
     fn parse_object(&mut self) -> Result<Json, String> {
+        self.depth += 1;
+        if self.depth > MAX_JSON_DEPTH {
+            return Err("JSON nesting depth exceeded".to_string());
+        }
         self.bump(); // '{'
         let mut map = BTreeMap::new();
         self.skip_ws();
         if self.peek() == Some(b'}') {
             self.bump();
+            self.depth -= 1;
             return Ok(Json::Object(map));
         }
         loop {
@@ -314,7 +331,10 @@ impl<'a> Parser<'a> {
             self.skip_ws();
             match self.bump() {
                 Some(b',') => continue,
-                Some(b'}') => return Ok(Json::Object(map)),
+                Some(b'}') => {
+                    self.depth -= 1;
+                    return Ok(Json::Object(map));
+                }
                 _ => return Err("expected ',' or '}' in object".to_string()),
             }
         }

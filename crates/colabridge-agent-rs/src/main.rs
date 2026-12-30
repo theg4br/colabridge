@@ -201,4 +201,164 @@ mod tests {
         assert_eq!(bad.get("ok").and_then(Json::as_bool), Some(false));
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn json_rejects_deep_nesting_and_malformed_inputs() {
+        let deep = format!("{}{}", "[".repeat(100), "]".repeat(100));
+        assert!(json::parse(&deep).is_err());
+        assert!(json::parse("{\"a\":1} trailing").is_err());
+        assert!(json::parse("{\"a\":\"unterminated").is_err());
+        assert!(json::parse("{\"a\":\"\\u12\"}").is_err());
+        assert!(json::parse("{\"a\":}").is_err());
+        assert!(json::parse("").is_err());
+    }
+
+    #[test]
+    fn binary_files_and_utf8_truncation_are_safe() {
+        let dir = temp_workspace("bin_utf8");
+        let ws = Workspace::new(&dir).unwrap();
+
+        fs::write(dir.join("blob.bin"), b"\x00\x01\x02needle\x00").unwrap();
+        let read_bin = execute_tool(
+            &ws,
+            "read_file",
+            &json::parse(r#"{"path":"blob.bin"}"#).unwrap(),
+        );
+        assert!(!read_bin.ok);
+        assert_eq!(read_bin.summary, "binary file");
+
+        let search_bin = execute_tool(
+            &ws,
+            "search_text",
+            &json::parse(r#"{"pattern":"needle"}"#).unwrap(),
+        );
+        assert!(search_bin.ok);
+        assert_eq!(search_bin.output, "(no matches)");
+
+        // Huge Arabic UTF-8 file must truncate cleanly on char boundaries without panic.
+        let big_ar = "مرحبا بالعالم\n".repeat(1200);
+        fs::write(dir.join("ar.txt"), &big_ar).unwrap();
+        let read_ar = execute_tool(
+            &ws,
+            "read_file",
+            &json::parse(r#"{"path":"ar.txt","start_line":1,"end_line":2000}"#).unwrap(),
+        );
+        assert!(read_ar.ok);
+        assert!(read_ar.output.contains("truncated"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn symlink_escape_blocked_for_existing_and_nested_targets() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let root = temp_workspace("sym_root");
+            let outside = temp_workspace("sym_out");
+            fs::write(outside.join("secret.txt"), "top-secret").unwrap();
+            symlink(&outside, root.join("linkdir")).unwrap();
+            symlink(outside.join("secret.txt"), root.join("linkfile")).unwrap();
+
+            let ws = Workspace::new(&root).unwrap();
+            assert!(ws.resolve_path("linkfile").is_err());
+            assert!(ws.resolve_path("linkdir/secret.txt").is_err());
+            assert!(ws.resolve_path("linkdir/new/nested/evil.txt").is_err());
+
+            let _ = fs::remove_dir_all(&root);
+            let _ = fs::remove_dir_all(&outside);
+        }
+    }
+
+    #[test]
+    fn worst_case_tool_errors_and_timeouts() {
+        let dir = temp_workspace("errors");
+        let ws = Workspace::new(&dir).unwrap();
+
+        fs::write(dir.join("empty.txt"), "").unwrap();
+        let empty = execute_tool(
+            &ws,
+            "read_file",
+            &json::parse(r#"{"path":"empty.txt"}"#).unwrap(),
+        );
+        assert!(empty.ok);
+        assert_eq!(empty.output, "(empty file)");
+
+        fs::write(dir.join("dup.txt"), "foo\nfoo\n").unwrap();
+        let ambig = execute_tool(
+            &ws,
+            "edit_file",
+            &json::parse(r#"{"path":"dup.txt","target":"foo","replacement":"bar"}"#).unwrap(),
+        );
+        assert!(!ambig.ok);
+        assert!(ambig.summary.contains("ambiguous"));
+
+        let all = execute_tool(
+            &ws,
+            "edit_file",
+            &json::parse(
+                r#"{"path":"dup.txt","target":"foo","replacement":"bar","replace_all":true}"#,
+            )
+            .unwrap(),
+        );
+        assert!(all.ok);
+        assert_eq!(fs::read_to_string(dir.join("dup.txt")).unwrap(), "bar\nbar\n");
+
+        let miss = execute_tool(
+            &ws,
+            "edit_file",
+            &json::parse(r#"{"path":"dup.txt","target":"zzz","replacement":"x"}"#).unwrap(),
+        );
+        assert!(!miss.ok);
+
+        let dir_as_file = execute_tool(
+            &ws,
+            "read_file",
+            &json::parse(r#"{"path":"."}"#).unwrap(),
+        );
+        assert!(!dir_as_file.ok);
+
+        let file_as_dir = execute_tool(
+            &ws,
+            "list_dir",
+            &json::parse(r#"{"path":"dup.txt"}"#).unwrap(),
+        );
+        assert!(!file_as_dir.ok);
+
+        let out_of_range = execute_tool(
+            &ws,
+            "read_file",
+            &json::parse(r#"{"path":"dup.txt","start_line":999}"#).unwrap(),
+        );
+        assert!(!out_of_range.ok);
+
+        let unknown = execute_tool(&ws, "nope", &json::parse("{}").unwrap());
+        assert!(!unknown.ok);
+
+        let empty_cmd = execute_tool(
+            &ws,
+            "run_command",
+            &json::parse(r#"{"command":"   "}"#).unwrap(),
+        );
+        assert!(!empty_cmd.ok);
+
+        let stderr_cmd = execute_tool(
+            &ws,
+            "run_command",
+            &json::parse(r#"{"command":"echo err >&2; exit 7"}"#).unwrap(),
+        );
+        assert!(!stderr_cmd.ok);
+        assert_eq!(stderr_cmd.summary, "exit 7");
+        assert!(stderr_cmd.output.contains("[stderr]"));
+
+        let timeout_cmd = execute_tool(
+            &ws,
+            "run_command",
+            &json::parse(r#"{"command":"sleep 5","timeout":1}"#).unwrap(),
+        );
+        assert!(!timeout_cmd.ok);
+        assert!(timeout_cmd.summary.contains("timeout"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
