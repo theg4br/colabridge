@@ -360,3 +360,23 @@ def test_compact_messages_trims_older_tool_outputs() -> None:
     assert messages[2]["content"] == long_output
     assert messages[3]["content"] == long_output
     assert chat_ui.compact_messages(messages, keep_last_tools=2) == 0
+
+
+def test_terminal_chat_offline_mode_and_connect_callback(tmp_path: Any) -> None:
+    called = {"connect": 0}
+    prompt = FakePromptSession(["hello", "/tools", "/connect"])
+    console, buffer = _console()
+    chat_ui.run_terminal_chat(
+        "",
+        "",
+        "not connected",
+        workspace=tmp_path,
+        console=console,
+        prompt_session_factory=lambda: prompt,
+        on_connect=lambda: called.__setitem__("connect", called["connect"] + 1),
+    )
+    output = buffer.getvalue()
+    assert "offline" in output
+    assert "Not connected to a Colab model yet." in output
+    assert "Available tools" in output
+    assert called["connect"] == 1
