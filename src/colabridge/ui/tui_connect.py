@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import socket
+import webbrowser
 from typing import Any
 
 from ..auth.google_auth import (
@@ -19,16 +20,24 @@ from ..cloud.colab_cloud import (
     ensure_cloud_connection,
 )
 from ..cloud.kaggle_cloud import (
+    KAGGLE_SETTINGS_URL,
     KaggleCloudClient,
     discover_kaggle_credentials_file,
     load_kaggle_credentials,
     provision_kaggle_connection,
     read_kaggle_credentials_file,
     save_kaggle_credentials,
+    watch_for_kaggle_credentials,
 )
 from ..core.config import DEFAULT_LOCAL_PORT, DEFAULT_SSH_PORT
 from ..core.errors import ColabridgeError
-from ..core.state import load_connection, load_tailscale_config, save_connection
+from ..core.state import (
+    kaggle_path,
+    load_connection,
+    load_tailscale_config,
+    oauth_client_path,
+    save_connection,
+)
 from ..tunnel.serve import UpOptions, run_up
 
 
@@ -63,11 +72,33 @@ def _connect_kaggle(state: Any, preset_name: str, emit: Any, app: Any) -> None:
         if found is not None:
             creds = read_kaggle_credentials_file(found)
             save_kaggle_credentials(creds)
-            emit(f"Auto-imported Kaggle credentials from {found} (user {creds.username}).")
+            emit(
+                f"Imported Kaggle credentials for {creds.username} -> {kaggle_path()} (0600)."
+            )
+    if creds is None:
+        emit("No kaggle.json found — opening Kaggle Settings in your browser...")
+        emit(f"  {KAGGLE_SETTINGS_URL}")
+        emit("  Scroll to API -> click 'Create New Token' to download kaggle.json.")
+        try:
+            webbrowser.open(KAGGLE_SETTINGS_URL)
+        except Exception:  # noqa: BLE001 - printed URL remains clickable
+            pass
+        watched = watch_for_kaggle_credentials(
+            timeout=180.0,
+            emit=emit,
+            stop_event=state.shutdown_event,
+        )
+        if watched is not None:
+            creds = read_kaggle_credentials_file(watched)
+            save_kaggle_credentials(creds)
+            emit(
+                f"Saved Kaggle credentials for {creds.username} -> {kaggle_path()} (0600). "
+                "You can delete the download copy."
+            )
     if creds is None:
         raise ColabridgeError(
-            "No kaggle.json found. Download it from https://www.kaggle.com/settings "
-            "into ~/.kaggle/kaggle.json or ~/Downloads/kaggle.json."
+            "Timed out waiting for kaggle.json. Download it from "
+            f"{KAGGLE_SETTINGS_URL} into ~/Downloads/kaggle.json and press Enter to retry."
         )
     use_tailscale, ts_key = _resolve_tailscale_key()
     transport = "tailscale" if (use_tailscale and ts_key) else "cloudflared"
@@ -126,7 +157,7 @@ def auto_connect_worker(
             if found is not None:
                 parsed = read_client_secrets_file(found)
                 save_oauth_client_config(parsed)
-                emit(f"Auto-imported OAuth client from {found}.")
+                emit(f"Saved OAuth client -> {oauth_client_path()} (0600).")
                 config = load_oauth_client_config()
         if config is None:
             raise ColabridgeError(
