@@ -58,7 +58,7 @@ The local CLI runs that code on a Colab runtime through the Colab MCP `execute_c
 and parses the marker from stdout. Both processes are started detached
 (`start_new_session=True`) so they survive the bootstrap kernel session being closed. The
 manual notebook above remains the fallback when automatic OAuth/Colab API setup is not
-available. See `docs/features/cloud-api/overview.md`.
+available. See `docs/features/cloud-api.md`.
 
 ## Limitations
 
