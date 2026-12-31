@@ -704,6 +704,7 @@ def ensure_cloud_connection(
     emit(f"Colab runtime spec: {spec.describe()}")
 
     runtime: RuntimeInfo | None = None
+    created = False
     if reuse:
         for candidate in client.list_runtimes():
             if candidate.spec.matches(spec):
@@ -715,24 +716,34 @@ def ensure_cloud_connection(
         runtime = client.create_runtime(
             spec, emit=emit, poll_interval=poll_interval, timeout=timeout
         )
+        created = True
         emit(f"Colab runtime ready: {runtime.name}")
 
-    if mode == "tailscale":
-        assert tailscale_authkey is not None
-        node_name = runtime.name.rsplit("/", 1)[-1]
-        emit("Bootstrapping SSH + Tailscale on the Colab runtime (can take a minute)...")
-        bootstrap = tailscale_bootstrap_code(
-            tailscale_authkey.strip(), ssh_port=ssh_port, hostname=node_name
+    try:
+        if mode == "tailscale":
+            assert tailscale_authkey is not None
+            node_name = runtime.name.rsplit("/", 1)[-1]
+            emit("Bootstrapping SSH + Tailscale on the Colab runtime (can take a minute)...")
+            bootstrap = tailscale_bootstrap_code(
+                tailscale_authkey.strip(), ssh_port=ssh_port, hostname=node_name
+            )
+        else:
+            emit("Bootstrapping SSH + cloudflared on the Colab runtime (can take a minute)...")
+            bootstrap = cloud_bootstrap_code(ssh_port)
+        result = client.execute_python(
+            runtime.name,
+            bootstrap,
+            emit=emit,
+            timeout=execute_timeout,
         )
-    else:
-        emit("Bootstrapping SSH + cloudflared on the Colab runtime (can take a minute)...")
-        bootstrap = cloud_bootstrap_code(ssh_port)
-    result = client.execute_python(
-        runtime.name,
-        bootstrap,
-        emit=emit,
-        timeout=execute_timeout,
-    )
-    connection = parse_bootstrap_output(str(result.get("stdout") or ""))
+        connection = parse_bootstrap_output(str(result.get("stdout") or ""))
+    except Exception:
+        if created:
+            try:
+                client.delete_runtime(runtime.name, allow_missing=True)
+                emit(f"Deleted Colab runtime {runtime.name} after failure to save quota.")
+            except Exception:  # noqa: BLE001 - best-effort cleanup must not mask original error
+                pass
+        raise
     emit(f"Colab SSH ready ({mode}): {connection.host}")
     return CloudConnection(connection=connection, runtime=runtime, spec=runtime.spec)

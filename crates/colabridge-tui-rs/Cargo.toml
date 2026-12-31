@@ -1,0 +1,9 @@
+[package]
+name = "colabridge-tui"
+version = "0.1.0"
+edition = "2021"
+description = "Fast, zero-dependency, crash-proof Rust full-screen TUI for colabridge."
+
+[[bin]]
+name = "colabridge-tui"
+path = "src/main.rs"

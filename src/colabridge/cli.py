@@ -202,6 +202,14 @@ def _main_callback(
                         no_dir=no_dir,
                     )
                     return
+                rust_tui = _find_rust_tui_binary()
+                if rust_tui is not None and os.environ.get("COLABRIDGE_PYTHON_TUI") != "1":
+                    import subprocess as _sp
+
+                    cmd = [str(rust_tui), "--python", sys.executable]
+                    if resolved_ws is not None:
+                        cmd.extend(["--dir", str(resolved_ws)])
+                    raise typer.Exit(code=_sp.call(cmd))
                 run_fullscreen_tui(
                     "",
                     "",
@@ -306,6 +314,25 @@ def _connect_backend(
         ssh = ParamikoSSH(host, password, binary)
     ssh.connect()
     return ssh
+
+
+def _find_rust_tui_binary() -> Optional[Path]:
+    """Locate the compiled zero-dependency Rust ``colabridge-tui`` binary."""
+    import shutil
+
+    env_bin = os.environ.get("COLABRIDGE_TUI_BIN")
+    if env_bin:
+        p = Path(env_bin).expanduser()
+        if p.is_file() and os.access(p, os.X_OK):
+            return p
+    which_bin = shutil.which("colabridge-tui")
+    if which_bin:
+        return Path(which_bin)
+    repo_root = Path(__file__).resolve().parents[2]
+    local_release = repo_root / "crates" / "colabridge-tui-rs" / "target" / "release" / "colabridge-tui"
+    if local_release.is_file() and os.access(local_release, os.X_OK):
+        return local_release
+    return None
 
 
 def _cloud_client_from_saved_auth(emit: Callable[[str], None] = typer.echo) -> ColabCloudClient:
@@ -467,6 +494,12 @@ def up(
         envvar="COLABRIDGE_TAILSCALE_AUTHKEY",
         help="Tailscale auth key for --transport tailscale (saved with mode 0600).",
     ),
+    backend: str = typer.Option(
+        "ollama",
+        "--backend",
+        envvar="COLABRIDGE_BACKEND",
+        help="Model server backend on Colab: 'ollama' (default, fast) or 'vllm'.",
+    ),
     hf_cache_dir: Optional[str] = typer.Option(
         None,
         "--hf-cache-dir",
@@ -541,6 +574,7 @@ def up(
         ssh_port=resolved_ssh_port,
         transport=mode,
         hf_cache_dir=hf_cache_dir,
+        backend=backend,
     )
     on_ready: Optional[Callable[[dict[str, Any]], None]] = None
     if chat:

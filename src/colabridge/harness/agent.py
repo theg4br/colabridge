@@ -25,6 +25,8 @@ from .tools import (
 )
 
 DEFAULT_MAX_STEPS = 12
+DEFAULT_TEMPERATURE = 0.2
+MAX_LOOP_TOOL_CHARS = 6_000
 
 _XML_TOOL_CALL_RE = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.DOTALL)
 
@@ -50,16 +52,16 @@ class TurnResult:
 def build_agent_system_prompt(context: WorkspaceContext, extra_system: str | None = None) -> str:
     """Build the system prompt teaching the model how to act inside the workspace."""
     lines = [
-        "You are colabridge, a concise coding agent running in the user's terminal.",
+        "You are colabridge, a fast, decisive coding agent running in the user's terminal.",
         f"Workspace root: {context.root}",
         "",
-        "You have tools to inspect and modify files and run commands inside the workspace.",
-        "When the user asks to read, search, create, edit, test, or fix something, USE THE TOOLS",
-        "directly instead of only describing steps. After making changes, verify them when useful",
-        "(e.g. run tests or inspect the file) and report concisely what you did.",
-        "",
-        "If your endpoint does not emit native tool calls, you may emit:",
-        '<tool_call>{"name": "tool_name", "arguments": {...}}</tool_call>',
+        "Rules:",
+        "- ACT directly using tools instead of describing steps or asking unnecessary questions.",
+        "- Prefer edit_file for small changes to existing files and write_file for new files.",
+        "- Never repeat an identical read_file/list_dir/search_text call; reuse earlier results.",
+        "- Keep outputs concise. After executing tools, ALWAYS finish with a brief 1-2 line summary of what you did (and verify with run_command when appropriate).",
+        "- If your endpoint does not emit native tool calls, emit:",
+        '  <tool_call>{"name": "tool_name", "arguments": {...}}</tool_call>',
         "",
         "Available tools:",
     ]
@@ -100,6 +102,10 @@ def parse_text_tool_calls(text: str) -> list[ToolCall]:
         if not isinstance(name, str) or name not in TOOL_MAP:
             continue
         args = payload.get("arguments")
+        if args is None:
+            args = payload.get("args")
+        if args is None:
+            args = payload.get("parameters")
         if isinstance(args, str):
             parsed_args = _safe_parse_args(args)
         elif isinstance(args, dict):
@@ -142,6 +148,7 @@ def complete_with_tools(
         "model": model,
         "messages": messages,
         "stream": True,
+        "temperature": DEFAULT_TEMPERATURE,
     }
     if tools:
         payload["tools"] = tools
@@ -290,6 +297,14 @@ def run_agent_turn(
     current_mode = mode
     schemas = tool_schemas(tuple(registry.values()))
     final_text = ""
+    seen_readonly: set[tuple[str, str]] = set()
+    executed_summaries: list[str] = []
+
+    def _cap_tool_output(text: str) -> str:
+        if len(text) <= MAX_LOOP_TOOL_CHARS:
+            return text
+        omitted = len(text) - MAX_LOOP_TOOL_CHARS
+        return f"{text[:MAX_LOOP_TOOL_CHARS]}\n... [trimmed {omitted} chars for faster context]"
 
     for _step in range(max_steps):
         started_text = False
@@ -342,6 +357,26 @@ def run_agent_turn(
             if on_tool_call is not None:
                 on_tool_call(call, spec)
 
+            is_readonly = spec is not None and not spec.requires_approval
+            call_key = (call.name, json.dumps(call.arguments, sort_keys=True))
+            if is_readonly and call_key in seen_readonly:
+                dup = ToolResult(
+                    True,
+                    f"Already executed {call.name} with identical arguments. "
+                    "Use the previous result and continue.",
+                    "cached/duplicate skipped",
+                )
+                if on_tool_result is not None:
+                    on_tool_result(call, dup)
+                messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": call.id,
+                        "content": dup.output,
+                    }
+                )
+                continue
+
             if spec is not None and spec.requires_approval and current_mode == "ask":
                 decision = "deny" if approve_fn is None else approve_fn(call, spec)
                 if decision == "allow_all":
@@ -364,14 +399,21 @@ def run_agent_turn(
                     continue
 
             result = execute_tool(call.name, call.arguments, context, registry=registry)
+            if is_readonly:
+                seen_readonly.add(call_key)
+            else:
+                seen_readonly.clear()
+            executed_summaries.append(f"{call.name}: {result.summary}")
             if on_tool_result is not None:
                 on_tool_result(call, result)
             messages.append(
                 {
                     "role": "tool",
                     "tool_call_id": call.id,
-                    "content": result.output,
+                    "content": _cap_tool_output(result.output),
                 }
             )
 
+    if not final_text and executed_summaries:
+        final_text = "Completed: " + "; ".join(executed_summaries[-5:])
     return final_text, current_mode

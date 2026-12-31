@@ -29,9 +29,10 @@ from ..cloud.kaggle_cloud import (
     save_kaggle_credentials,
     watch_for_kaggle_credentials,
 )
-from ..core.config import DEFAULT_LOCAL_PORT, DEFAULT_SSH_PORT
+from ..core.config import DEFAULT_LOCAL_PORT, DEFAULT_SSH_PORT, PRESETS
 from ..core.errors import ColabridgeError
 from ..core.state import (
+    clear_session,
     kaggle_path,
     load_connection,
     load_tailscale_config,
@@ -39,6 +40,64 @@ from ..core.state import (
     save_connection,
 )
 from ..tunnel.serve import UpOptions, run_up
+
+
+def format_connect_error(exc: Exception) -> str:
+    """Turn raw API/SSH/Ollama/OAuth exceptions into concise, actionable messages."""
+    raw = str(exc).strip() or exc.__class__.__name__
+    low = raw.lower()
+
+    if "invalid_grant" in low or "client_secret" in low or "oauth" in low:
+        return (
+            "Google sign-in expired or missing.\n"
+            "  Fix: run 'colabridge login' once, then press Enter to retry."
+        )
+    if any(k in low for k in ("resource_exhausted", "quota", "too many runtimes", "429")):
+        return (
+            "Colab GPU quota exhausted or rate-limited right now.\n"
+            "  Fix: check 'colabridge cloud list' to delete stale GPUs, wait a bit, "
+            "or press [k] to use Kaggle."
+        )
+    if "not available for this google account" in low or "no eligible colab gpu" in low:
+        return (
+            "This GPU is not available on your Colab account (may require Colab Pro).\n"
+            "  Fix: pick a T4 [Free] model, or press [k] to use Kaggle."
+        )
+    if "manifest" in low or "pull model file" in low or "file does not exist" in low:
+        return (
+            f"Model not found on Ollama.\n  {raw.splitlines()[0][:140]}\n"
+            "  Fix: double-check the exact model tag (e.g. 'qwen2.5:3b' or 'dolphin3:8b')."
+        )
+    if "out of memory" in low or "cuda error: out of memory" in low or "oom" in low:
+        return (
+            "Not enough GPU VRAM for this model.\n"
+            "  Fix: pick a smaller [Free] model like 'qwen2.5:3b' or 'dolphin3:8b'."
+        )
+    if "tailscale" in low or "authkey" in low:
+        return (
+            f"Tailscale tunnel failed.\n  {raw.splitlines()[0][:140]}\n"
+            "  Fix: check 'sudo tailscale status' and your Tailscale auth key."
+        )
+    if any(k in low for k in ("timed out", "deadline_exceeded", "timeout")):
+        return (
+            "Timed out waiting for the remote GPU to respond.\n"
+            "  Fix: check your internet connection and press Enter to try again."
+        )
+    if "authentication failed" in low or "connection refused" in low or "ssh" in low:
+        return (
+            f"Could not connect over SSH to the remote GPU.\n  {raw.splitlines()[0][:140]}\n"
+            "  Fix: press Enter to retry with a fresh runtime."
+        )
+    if "kaggle.json" in low or "kaggle" in low and ("401" in low or "403" in low):
+        return (
+            "Kaggle authentication failed.\n"
+            "  Fix: verify ~/.config/colabridge/kaggle.json (or download a fresh token)."
+        )
+    # Keep concise multi-line detail (e.g. Ollama installer / vLLM traceback tail)
+    lines = [line for line in raw.splitlines() if line.strip()]
+    if len(lines) > 10:
+        lines = lines[:1] + ["..."] + lines[-8:]
+    return "\n".join(lines)
 
 
 def pick_local_port(preferred: int = DEFAULT_LOCAL_PORT) -> int:
@@ -114,13 +173,16 @@ def _connect_kaggle(state: Any, preset_name: str, emit: Any, app: Any) -> None:
     finally:
         client.close()
 
+    backend = os.environ.get("COLABRIDGE_BACKEND", "ollama").strip().lower() or "ollama"
+    model_kwargs = {"preset": preset_name} if preset_name in PRESETS else {"model": preset_name}
     options = UpOptions(
         host=kc.connection.host,
         password=kc.connection.password,
-        preset=preset_name,
         local_port=pick_local_port(DEFAULT_LOCAL_PORT),
         transport=kc.connection.transport or transport,
         ssh_port=kc.connection.ssh_port or DEFAULT_SSH_PORT,
+        backend=backend,
+        **model_kwargs,
     )
 
     def on_ready(session: dict[str, Any]) -> None:
@@ -189,6 +251,18 @@ def auto_connect_worker(
         )
         ssh_port = cloud.connection.ssh_port or DEFAULT_SSH_PORT
 
+        state.active_colab_client = client
+        state.active_colab_runtime = cloud.runtime.name
+
+        if state.shutdown_event.is_set():
+            try:
+                client.delete_runtime(cloud.runtime.name, allow_missing=True)
+                clear_session()
+            except Exception:  # noqa: BLE001 - best-effort cleanup on early exit
+                pass
+            state.active_colab_runtime = None
+            return
+
         profile = load_connection() or {}
         profile.update(
             {
@@ -205,13 +279,16 @@ def auto_connect_worker(
         profile.pop("model", None)
         save_connection(profile)
 
+        backend = os.environ.get("COLABRIDGE_BACKEND", "ollama").strip().lower() or "ollama"
+        model_kwargs = {"preset": preset_name} if preset_name in PRESETS else {"model": preset_name}
         options = UpOptions(
             host=cloud.connection.host,
             password=cloud.connection.password,
-            preset=preset_name,
             local_port=pick_local_port(DEFAULT_LOCAL_PORT),
             transport=mode,
             ssh_port=ssh_port,
+            backend=backend,
+            **model_kwargs,
         )
 
         def on_ready(session: dict[str, Any]) -> None:
@@ -229,6 +306,6 @@ def auto_connect_worker(
         if state.shutdown_event.is_set():
             return
         with state.lock:
-            state.connect_error = str(exc)
+            state.connect_error = format_connect_error(exc)
             state.phase = "error"
         app.invalidate()

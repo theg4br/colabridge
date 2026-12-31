@@ -13,13 +13,18 @@ from ..cloud.remote import (
     RemoteServerInfo,
     ServerSpec,
     alive_pid_command,
+    check_ollama_command,
     check_vllm_command,
+    diagnose_vllm_command,
     gpu_info_command,
+    install_ollama_command,
     install_vllm_command,
     last_log_line_command,
     logs_command,
     parse_server_metadata,
+    pull_ollama_model_command,
     read_server_metadata_command,
+    start_ollama_command,
     start_server_command,
     stop_server_command,
 )
@@ -27,12 +32,14 @@ from ..core.config import (
     DEFAULT_GPU_MEMORY_UTILIZATION,
     DEFAULT_LOCAL_PORT,
     DEFAULT_MAX_MODEL_LEN,
+    DEFAULT_OLLAMA_PORT,
     DEFAULT_REMOTE_DIR,
     DEFAULT_REMOTE_PORT,
     DEFAULT_SSH_PORT,
     DEFAULT_STARTUP_TIMEOUT,
     generate_api_key,
     resolve_model,
+    resolve_ollama_model,
 )
 from ..core.errors import ColabridgeError
 from ..core.state import clear_session, save_session
@@ -69,6 +76,7 @@ class UpOptions:
     ssh_port: int = DEFAULT_SSH_PORT
     transport: str = "cloudflared"
     hf_cache_dir: str | None = None
+    backend: str = "vllm"
 
 
 @dataclass(frozen=True)
@@ -100,6 +108,18 @@ def get_vllm_version(ssh: SSHBackend) -> str | None:
         return None
     lines = [line.strip() for line in result.stdout.splitlines() if line.strip()]
     return lines[-1] if lines else "unknown"
+
+
+def _diagnose_vllm_failure(ssh: SSHBackend) -> str:
+    """Collect a short real traceback/env summary when ``import vllm`` fails."""
+    result = ssh.run(diagnose_vllm_command())
+    output = (result.stdout or result.stderr or "").strip()
+    if not output:
+        return ""
+    lines = output.splitlines()
+    if len(lines) > 20:
+        lines = lines[-20:]
+    return "\n" + "\n".join(lines)
 
 
 def read_remote_server(
@@ -144,8 +164,9 @@ def install_vllm(ssh: SSHBackend, *, emit: Emit = print) -> str:
         )
     version = get_vllm_version(ssh)
     if version is None:
+        detail = _diagnose_vllm_failure(ssh)
         raise ColabridgeError(
-            "vLLM installation finished but 'import vllm' still fails on Colab."
+            f"vLLM installation finished but 'import vllm' still fails on Colab.{detail}"
         )
     return version
 
@@ -164,6 +185,55 @@ def ensure_vllm(
         emit(f"Upgrading vLLM {version} on Colab (this can take several minutes)...")
     installed = install_vllm(ssh, emit=emit)
     emit(f"vLLM {installed} ready")
+    return installed
+
+
+def get_ollama_version(ssh: SSHBackend) -> str | None:
+    """Return the installed Ollama version, or None when it is missing."""
+    result = ssh.run(check_ollama_command())
+    if result.exit_code != 0:
+        return None
+    lines = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+    return lines[-1] if lines else "unknown"
+
+
+def install_ollama(ssh: SSHBackend, *, emit: Emit = print) -> str:
+    """Install Ollama via its official installer script and return its version."""
+    tail: list[str] = []
+
+    def _capture(line: str) -> None:
+        text = line.strip()
+        if text:
+            tail.append(text)
+            if len(tail) > 15:
+                tail.pop(0)
+        emit(line)
+
+    exit_code = ssh.run_stream(install_ollama_command(), _capture)
+    if exit_code != 0:
+        detail = ("\n" + "\n".join(tail[-10:])) if tail else ""
+        raise ColabridgeError(
+            f"Ollama installation failed (exit code {exit_code}).{detail}"
+        )
+    version = get_ollama_version(ssh)
+    if version is None:
+        detail = ("\n" + "\n".join(tail[-10:])) if tail else ""
+        raise ColabridgeError(
+            "Ollama installation finished but 'ollama' command was not found on the remote VM."
+            f"{detail}"
+        )
+    return version
+
+
+def ensure_ollama(ssh: SSHBackend, *, emit: Emit = print) -> str:
+    """Ensure Ollama is installed on the remote VM and return its version."""
+    version = get_ollama_version(ssh)
+    if version is not None:
+        emit(f"{version} is already installed")
+        return version
+    emit("Installing Ollama on Colab (fast, ~15s, no PyTorch conflicts)...")
+    installed = install_ollama(ssh, emit=emit)
+    emit(f"{installed} ready")
     return installed
 
 
@@ -256,8 +326,23 @@ def run_up(
     poll_interval: float = 2.0,
     wait_forever: Callable[[], None] = _wait_forever,
 ) -> None:
-    """Connect to Colab, install/start vLLM, forward the API locally, wait for health."""
-    model, preset = resolve_model(options.model, options.preset)
+    """Connect to Colab, install/start model server, forward the API locally, wait for health."""
+    backend = (options.backend or "vllm").strip().lower()
+    if backend not in ("vllm", "ollama"):
+        raise ColabridgeError(
+            f"Unsupported backend {options.backend!r}. Choose 'ollama' or 'vllm'."
+        )
+    is_ollama = backend == "ollama"
+    if is_ollama:
+        model, preset = resolve_ollama_model(options.model, options.preset)
+        remote_port = (
+            options.remote_port
+            if options.remote_port != DEFAULT_REMOTE_PORT
+            else DEFAULT_OLLAMA_PORT
+        )
+    else:
+        model, preset = resolve_model(options.model, options.preset)
+        remote_port = options.remote_port
     max_model_len = options.max_model_len
     if max_model_len is None:
         max_model_len = preset.max_model_len if preset else DEFAULT_MAX_MODEL_LEN
@@ -281,7 +366,10 @@ def run_up(
         else:
             emit("Warning: nvidia-smi reported no GPU on this Colab runtime.")
 
-        ensure_vllm(ssh, upgrade=options.upgrade_vllm, emit=emit)
+        if is_ollama:
+            ensure_ollama(ssh, emit=emit)
+        else:
+            ensure_vllm(ssh, upgrade=options.upgrade_vllm, emit=emit)
 
         existing = read_remote_server(ssh, options.remote_dir)
         alive_pid = get_alive_pid(ssh, options.remote_dir)
@@ -290,23 +378,25 @@ def run_up(
             and existing is not None
             and alive_pid is not None
             and existing.model == model
-            and existing.port == options.remote_port
+            and existing.port == remote_port
             and (
-                options.api_key is None
+                is_ollama
+                or options.api_key is None
                 or options.api_key == existing.api_key
             )
         )
+        server_label = "Ollama" if is_ollama else "vLLM"
         if can_reuse and existing is not None:
-            api_key = existing.api_key or options.api_key or generate_api_key()
-            emit(f"Reusing running vLLM server (pid {alive_pid})")
+            api_key = existing.api_key or options.api_key or ("ollama" if is_ollama else generate_api_key())
+            emit(f"Reusing running {server_label} server (pid {alive_pid})")
         else:
-            api_key = options.api_key or generate_api_key()
+            api_key = options.api_key or ("ollama" if is_ollama else generate_api_key())
             if alive_pid is not None or existing is not None:
-                emit("Stopping previous vLLM server...")
+                emit(f"Stopping previous {server_label} server...")
                 stop_remote_server(ssh, options.remote_dir)
             spec = ServerSpec(
                 model=model,
-                port=options.remote_port,
+                port=remote_port,
                 api_key=api_key,
                 max_model_len=max_model_len,
                 gpu_memory_utilization=options.gpu_memory_utilization,
@@ -317,32 +407,57 @@ def run_up(
                 remote_dir=options.remote_dir,
                 hf_cache_dir=options.hf_cache_dir,
             )
-            emit(f"Starting {model} on the Colab GPU (remote port {options.remote_port})...")
-            result = ssh.run(start_server_command(spec))
+            emit(f"Starting {server_label} ({model}) on the Colab GPU (remote port {remote_port})...")
+            start_cmd = start_ollama_command(spec) if is_ollama else start_server_command(spec)
+            result = ssh.run(start_cmd)
             if result.exit_code != 0:
                 detail = (result.stderr or result.stdout).strip()
                 raise ColabridgeError(
-                    f"Failed to start vLLM on Colab (exit {result.exit_code}): {detail}"
+                    f"Failed to start {server_label} on Colab (exit {result.exit_code}): {detail}"
                 )
 
         forwarder = PortForwarder(
             ssh.open_direct_channel,
             "127.0.0.1",
-            options.remote_port,
+            remote_port,
             local_port=options.local_port,
         )
         local_port = forwarder.start()
         base_url = forwarder.base_url
-        emit(f"Forwarding 127.0.0.1:{local_port} -> Colab 127.0.0.1:{options.remote_port}")
-        emit("Waiting for vLLM to become ready (model download/load can take a while)...")
+        emit(f"Forwarding 127.0.0.1:{local_port} -> Colab 127.0.0.1:{remote_port}")
+        health_path = "/api/tags" if is_ollama else "/health"
+        emit(f"Waiting for {server_label} to become ready...")
         wait_for_health(
-            f"http://127.0.0.1:{local_port}/health",
+            f"http://127.0.0.1:{local_port}{health_path}",
             ssh,
             remote_dir=options.remote_dir,
             timeout=options.startup_timeout,
             poll_interval=poll_interval,
             emit=emit,
         )
+        if is_ollama:
+            emit(f"Pulling Ollama model '{model}' on Colab GPU...")
+            pull_code = ssh.run_stream(pull_ollama_model_command(model, remote_port), emit)
+            if pull_code != 0:
+                raise ColabridgeError(
+                    f"Failed to pull Ollama model '{model}' (exit {pull_code})."
+                )
+            emit(f"Loading '{model}' into GPU VRAM (one-time warmup)...")
+            try:
+                with httpx.Client(trust_env=False, timeout=180.0) as warm_http:
+                    warm_http.post(
+                        f"http://127.0.0.1:{local_port}/api/generate",
+                        json={
+                            "model": model,
+                            "prompt": "hi",
+                            "stream": False,
+                            "keep_alive": -1,
+                            "options": {"num_predict": 1},
+                        },
+                    )
+            except httpx.HTTPError:
+                pass
+            emit(f"Ollama model '{model}' ready!")
 
         served_name = options.served_model_name or model
         session = {
@@ -353,10 +468,11 @@ def run_up(
             "model": model,
             "served_model_name": served_name,
             "local_port": local_port,
-            "remote_port": options.remote_port,
+            "remote_port": remote_port,
             "gpu": gpu or None,
             "transport": options.transport,
             "ssh_port": options.ssh_port,
+            "backend": backend,
         }
         save_session(session)
 

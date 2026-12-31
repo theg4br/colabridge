@@ -15,6 +15,10 @@ PATH_EXPORT = (
     'export PATH="/usr/local/bin:/usr/bin:/bin:${HOME:-/root}/.local/bin:${PATH:-}"'
 )
 
+LD_LIBRARY_EXPORT = (
+    'export LD_LIBRARY_PATH="/usr/lib64-nvidia:/usr/local/nvidia/lib64:${LD_LIBRARY_PATH:-}"'
+)
+
 
 @dataclass(frozen=True)
 class ServerSpec:
@@ -111,7 +115,7 @@ def _metadata_json(spec: ServerSpec) -> str:
 
 def gpu_info_command() -> str:
     return (
-        'LD_LIBRARY_PATH="/usr/lib64-nvidia:/usr/local/nvidia/lib64:${LD_LIBRARY_PATH:-}" '
+        f"{LD_LIBRARY_EXPORT}; "
         "nvidia-smi --query-gpu=name,memory.total --format=csv,noheader "
         "2>/dev/null || true"
     )
@@ -119,13 +123,101 @@ def gpu_info_command() -> str:
 
 def check_vllm_command() -> str:
     return (
-        f"{PATH_EXPORT}; "
-        'python3 -c "import vllm, vllm._C; print(vllm.__version__)" 2>/dev/null'
+        f"{PATH_EXPORT}; {LD_LIBRARY_EXPORT}; "
+        'python3 -c "import vllm; print(vllm.__version__)"'
     )
 
 
 def install_vllm_command() -> str:
-    return "python3 -m pip install --disable-pip-version-check -U vllm"
+    return (
+        f"{PATH_EXPORT}; {LD_LIBRARY_EXPORT}; "
+        "python3 -m pip install --disable-pip-version-check -U vllm"
+    )
+
+
+def diagnose_vllm_command() -> str:
+    """Print Python interpreter path, vLLM package info, and real import traceback."""
+    return (
+        f"{PATH_EXPORT}; {LD_LIBRARY_EXPORT}; "
+        'echo "python3=$(command -v python3 || echo missing)"; '
+        'echo "vllm_bin=$(command -v vllm || echo missing)"; '
+        'python3 -c "import sys; print(\'sys.executable=\', sys.executable)" 2>&1 || true; '
+        'python3 -m pip show vllm 2>&1 | head -n 5 || true; '
+        'python3 -c "import vllm; print(\'OK:\', vllm.__version__)" 2>&1 || true'
+    )
+
+
+def check_ollama_command() -> str:
+    """Return Ollama version if installed on the remote VM."""
+    return (
+        f"{PATH_EXPORT}; "
+        "command -v ollama >/dev/null && ollama --version"
+    )
+
+
+def install_ollama_command() -> str:
+    """Install Ollama via its official single-command Linux installer."""
+    return (
+        f"{PATH_EXPORT}; "
+        "if ! command -v zstd >/dev/null 2>&1 || ! command -v lspci >/dev/null 2>&1; then "
+        "DEBIAN_FRONTEND=noninteractive apt-get update -qq >/dev/null 2>&1 && "
+        "DEBIAN_FRONTEND=noninteractive apt-get install -y -qq zstd curl ca-certificates pciutils "
+        ">/dev/null 2>&1 || true; "
+        "fi; "
+        "curl -fsSL https://ollama.com/install.sh | sh 2>&1"
+    )
+
+
+def pull_ollama_model_command(model: str, port: int = 11434) -> str:
+    """Pull an Ollama model tag against the local loopback Ollama server."""
+    host = shlex.quote(f"127.0.0.1:{port}")
+    model_q = shlex.quote(model)
+    return f"{PATH_EXPORT}; OLLAMA_HOST={host} ollama pull {model_q}"
+
+
+def start_ollama_command(spec: ServerSpec) -> str:
+    """Build the shell script that starts ``ollama serve`` detached on loopback."""
+    workdir = shlex.quote(spec.remote_dir)
+    host = shlex.quote(f"127.0.0.1:{spec.port}")
+    lines = [
+        "set -euo pipefail",
+        PATH_EXPORT,
+        LD_LIBRARY_EXPORT,
+        f"mkdir -p {workdir}",
+        f"cd {workdir}",
+    ]
+    if spec.hf_cache_dir:
+        cache_q = shlex.quote(spec.hf_cache_dir)
+        lines.extend(
+            [
+                f"mkdir -p {cache_q}/ollama",
+                f"export OLLAMA_MODELS={cache_q}/ollama",
+            ]
+        )
+    else:
+        drive_q = shlex.quote(DRIVE_CACHE_ROOT)
+        lines.extend(
+            [
+                'if [ -d "/content/drive/MyDrive" ]; then',
+                f"  mkdir -p {drive_q}/ollama",
+                f"  export OLLAMA_MODELS={drive_q}/ollama",
+                "fi",
+            ]
+        )
+    lines.extend(
+        [
+            f"export OLLAMA_HOST={host}",
+            "export OLLAMA_FLASH_ATTENTION=0",
+            "export OLLAMA_KEEP_ALIVE=-1",
+            "export OLLAMA_NUM_PARALLEL=1",
+            "nohup ollama serve > vllm.log 2>&1 < /dev/null &",
+            'pid=$!',
+            'echo "$pid" > vllm.pid',
+            f"printf '%s' {shlex.quote(_b64(_metadata_json(spec)))} | base64 -d > server.json",
+            'echo "OLLAMA_PID=$pid"',
+        ]
+    )
+    return "\n".join(lines)
 
 
 def start_server_command(spec: ServerSpec) -> str:
@@ -138,6 +230,7 @@ def start_server_command(spec: ServerSpec) -> str:
     lines = [
         "set -euo pipefail",
         PATH_EXPORT,
+        LD_LIBRARY_EXPORT,
         f"mkdir -p {workdir}",
         f"cd {workdir}",
     ]

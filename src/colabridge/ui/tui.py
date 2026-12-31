@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import atexit
 import logging
+import os
+import signal
 import threading
 import time
 from collections.abc import Callable
@@ -19,6 +22,7 @@ from ..auth.google_auth import (
 )
 from ..core.config import DEFAULT_PRESET, PRESETS, preset_fits_gpu
 from ..core.errors import ColabridgeError
+from ..core.state import clear_session
 from ..harness.agent import ToolCall, build_agent_system_prompt, run_agent_turn
 from ..harness.chat import create_http_client, stream_chat
 from ..harness.sessions import (
@@ -50,6 +54,8 @@ _WORDMARK = (
 )
 
 _PRESET_LIST = list(PRESETS.keys())
+_CUSTOM_MODEL_KEY = "__custom__"
+_PICKER_ITEMS = [*_PRESET_LIST, _CUSTOM_MODEL_KEY]
 
 
 class _TUIState:
@@ -93,6 +99,8 @@ class _TUIState:
         self.selected_preset: str = DEFAULT_PRESET
         self.provider: str = "colab"
         self.shutdown_event = threading.Event()
+        self.active_colab_client: Any = None
+        self.active_colab_runtime: str | None = None
         self.chat_session: ChatSession = create_chat_session(
             model=model,
             workspace=self.context.root,
@@ -168,12 +176,12 @@ class _TUIState:
         )
 
     def move_picker(self, delta: int) -> None:
-        count = len(_PRESET_LIST)
+        count = len(_PICKER_ITEMS)
         if count:
             self.picker_index = (self.picker_index + delta) % count
 
     def current_preset(self) -> str:
-        return _PRESET_LIST[self.picker_index]
+        return _PICKER_ITEMS[self.picker_index]
 
     def push_log(self, line: str) -> None:
         clean = line.strip()
@@ -476,32 +484,67 @@ class _TUIState:
                 provider_label = "Kaggle" if self.provider == "kaggle" else "Colab"
                 avail_vram = 30.0 if self.provider == "kaggle" else 15.0
                 out: list[tuple[str, str]] = [
-                    ("class:brand", _WORDMARK + "\n\n"),
-                    ("class:fg", f"  Choose a model to run on {provider_label}:\n\n"),
+                    ("class:brand", _WORDMARK + "\n"),
+                    (
+                        "class:fg",
+                        f"  Choose a model for {provider_label} (or press ",
+                    ),
+                    ("class:brand", "[c]"),
+                    ("class:fg", " for custom):\n\n"),
+                    (
+                        "class:dim",
+                        f"    {'MODEL':<22} {'CATEGORY':<11} {'VRAM':<6} {'TIER':<7} {'GPU':<15} NOTES\n",
+                    ),
                 ]
-                for idx, name in enumerate(_PRESET_LIST):
-                    info = PRESETS[name]
+                total_items = len(_PICKER_ITEMS)
+                max_visible = 12
+                start = max(0, min(self.picker_index - max_visible // 2, total_items - max_visible))
+                end = min(total_items, start + max_visible)
+                for idx in range(start, end):
+                    name = _PICKER_ITEMS[idx]
                     selected = idx == self.picker_index
                     marker = "▸ " if selected else "  "
                     row_style = "class:brand" if selected else "class:fg"
-                    out.append((row_style, f"  {marker}{name:<18}"))
+                    if name == _CUSTOM_MODEL_KEY:
+                        out.append((row_style, f"  {marker}{'custom model...':<22}"))
+                        out.append(
+                            (
+                                "class:muted",
+                                f" {'Custom':<11} {'any':<6} {'[Any]':<7} {'User-defined':<15} "
+                                "Any Ollama tag / HF model\n",
+                            )
+                        )
+                        continue
+                    info = PRESETS[name]
                     fits = preset_fits_gpu(info, avail_vram)
                     vram_label = f"~{info.vram_gb}GB"
-                    vram_style = "class:muted" if fits else "class:amber"
-                    tag = (
-                        f" {vram_label:<6}"
-                        if fits
-                        else f" {vram_label:<6} (needs >{int(avail_vram)}GB)"
+                    tier = "[Free]" if fits else "[Pro]"
+                    tier_style = "class:ok" if fits else "class:amber"
+                    note = info.notes[:34]
+                    out.append((row_style, f"  {marker}{name:<22}"))
+                    out.append(("class:muted", f" {info.category:<11} {vram_label:<6} "))
+                    out.append((tier_style, f"{tier:<7}"))
+                    out.append(("class:muted", f" {info.gpu:<15} {note}\n"))
+                out.append(
+                    (
+                        "class:dim",
+                        f"\n  Showing {start + 1}-{end} of {total_items}  ·  "
+                        "↑/↓ scroll  ·  [c] custom model\n",
                     )
-                    out.append((vram_style, tag))
-                    out.append(("class:muted", f"  {info.gpu:<15} {info.notes}\n"))
-                out.extend(
-                    [
-                        ("class:bg", "\n"),
-                        ("class:muted", "  ↑/↓ choose  ·  Enter start  ·  Esc back\n"),
-                    ]
                 )
                 return out
+            if self.phase == "custom_model":
+                provider_label = "Kaggle" if self.provider == "kaggle" else "Colab"
+                return [
+                    ("class:brand", _WORDMARK + "\n\n"),
+                    ("class:fg", f"  Enter a custom model to run on {provider_label}:\n\n"),
+                    ("class:muted", "  Examples:\n"),
+                    ("class:dim", "    qwen2.5-coder:7b\n"),
+                    ("class:dim", "    llama3.2:3b\n"),
+                    ("class:dim", "    huihui_ai/llama3.2-abliterate:3b\n"),
+                    ("class:dim", "    dolphin3:8b\n\n"),
+                    ("class:muted", "  Type the model name below and press Enter  ·  Esc back\n"),
+                ]
             if self.phase == "connecting":
                 out = [
                     ("class:brand", _WORDMARK + "\n\n"),
@@ -665,7 +708,7 @@ def run_fullscreen_tui(
         if state.phase == "welcome":
             return [("class:statusbar", "Enter colab  ·  k kaggle  ·  q quit ")]
         if state.phase == "pick_model":
-            return [("class:statusbar", "↑/↓ choose  ·  Enter start  ·  Esc back ")]
+            return [("class:statusbar", "↑/↓ scroll  ·  Enter start  ·  c custom  ·  Esc back ")]
         if state.phase == "connecting":
             return [("class:statusbar", "ctrl+d quit ")]
         if state.phase == "error":
@@ -781,6 +824,10 @@ def run_fullscreen_tui(
         if not stripped:
             return False
 
+        if state.phase == "custom_model":
+            _start_connect(app, custom_model=stripped)
+            return False
+
         if state.pending_approval is not None:
             choice = stripped.lower()
             if choice in ("a", "all", "always"):
@@ -834,15 +881,22 @@ def run_fullscreen_tui(
     is_chat = Condition(lambda: state.phase == "chat")
     is_welcome = Condition(lambda: state.phase in ("welcome", "error"))
     is_picker = Condition(lambda: state.phase == "pick_model")
-    is_non_chat = Condition(lambda: state.phase != "chat")
+    is_custom = Condition(lambda: state.phase == "custom_model")
+    is_non_chat = Condition(lambda: state.phase not in ("chat", "custom_model"))
 
-    def _start_connect(app: Application[Any]) -> None:
-        preset = state.current_preset()
+    def _start_connect(app: Application[Any], custom_model: str | None = None) -> None:
+        preset = custom_model if custom_model else state.current_preset()
+        if preset == _CUSTOM_MODEL_KEY:
+            state.phase = "custom_model"
+            app.layout.focus(input_area)
+            app.invalidate()
+            return
         with state.lock:
             state.selected_preset = preset
             state.connect_logs = []
             state.connect_error = ""
             state.phase = "connecting"
+        app.layout.focus(body)
         app.invalidate()
         threading.Thread(
             target=connect_worker, args=(state, preset, app), daemon=True
@@ -851,8 +905,22 @@ def run_fullscreen_tui(
     kb = KeyBindings()
 
     @kb.add("enter", filter=is_chat)
+    @kb.add("enter", filter=is_custom)
     def _handle_chat_enter(event: Any) -> None:
         _on_accept(input_area.buffer)
+
+    @kb.add("c", filter=is_picker)
+    def _handle_picker_custom(event: Any) -> None:
+        state.phase = "custom_model"
+        event.app.layout.focus(input_area)
+        event.app.invalidate()
+
+    @kb.add("escape", filter=is_custom)
+    def _handle_custom_esc(event: Any) -> None:
+        input_area.buffer.reset()
+        state.phase = "pick_model"
+        event.app.layout.focus(body)
+        event.app.invalidate()
 
     @kb.add("enter", filter=is_welcome)
     def _handle_welcome_enter(event: Any) -> None:
@@ -1010,11 +1078,64 @@ def run_fullscreen_tui(
     paramiko_logger = logging.getLogger("paramiko.transport")
     prev_level = paramiko_logger.level
     paramiko_logger.setLevel(logging.CRITICAL)
+    cleaned_up = False
+
+    def _cleanup_runtime() -> None:
+        nonlocal cleaned_up
+        if cleaned_up:
+            return
+        cleaned_up = True
+        state.shutdown_event.set()
+        if (
+            state.active_colab_client is not None
+            and state.active_colab_runtime
+            and os.environ.get("COLABRIDGE_KEEP_RUNTIME", "").strip() != "1"
+        ):
+            runtime_name = state.active_colab_runtime
+            state.active_colab_runtime = None
+            try:
+                state.active_colab_client.delete_runtime(
+                    runtime_name, allow_missing=True
+                )
+            except Exception:  # noqa: BLE001 - best-effort cleanup on exit
+                pass
+        try:
+            if state.base_url:
+                clear_session(expected_base_url=state.base_url)
+        except Exception:  # noqa: BLE001
+            pass
+
+    atexit.register(_cleanup_runtime)
+    prev_sigterm = None
+    prev_sighup = None
+
+    def _handle_signal(_signum: int, _frame: Any) -> None:
+        _cleanup_runtime()
+        raise SystemExit(0)
+
+    try:
+        prev_sigterm = signal.signal(signal.SIGTERM, _handle_signal)
+        if hasattr(signal, "SIGHUP"):
+            prev_sighup = signal.signal(signal.SIGHUP, _handle_signal)
+    except (OSError, ValueError):
+        pass
+
     try:
         application.run()
     finally:
         paramiko_logger.setLevel(prev_level)
-        state.shutdown_event.set()
+        _cleanup_runtime()
+        try:
+            atexit.unregister(_cleanup_runtime)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            if prev_sigterm is not None:
+                signal.signal(signal.SIGTERM, prev_sigterm)
+            if prev_sighup is not None and hasattr(signal, "SIGHUP"):
+                signal.signal(signal.SIGHUP, prev_sighup)
+        except (OSError, ValueError):
+            pass
         close_rust_daemon()
         if owns_client:
             http.close()
