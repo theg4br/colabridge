@@ -669,11 +669,13 @@ impl App {
 
     fn render(&self, cols: usize, rows: usize) -> String {
         let mut out = String::with_capacity(4096);
-        out.push_str(&format!("{BG_BLACK}\x1b[H\x1b[2J"));
+        // Synchronized update + home cursor (no \x1b[2J flash!)
+        out.push_str(&format!("\x1b[?2026h{BG_BLACK}\x1b[H"));
 
         // Header bar
+        let max_hdr_model = cols.saturating_sub(20).max(12);
         let right = if self.phase == Phase::Chat && !self.model.is_empty() {
-            format!("● {} ", truncate_str(&self.model, 36))
+            format!("● {} ", truncate_str(&self.model, max_hdr_model))
         } else if self.phase == Phase::Connecting {
             "● connecting... ".to_string()
         } else {
@@ -682,7 +684,7 @@ impl App {
         let badge = " COLABRIDGE ";
         let pad = cols.saturating_sub(badge.chars().count() + right.chars().count());
         out.push_str(&format!(
-            "{BOLD}{BG_AMBER_HEADER}{badge}{RESET}{BG_BLACK}{}{FG_EMERALD}{right}{RESET}\r\n",
+            "{BOLD}{BG_AMBER_HEADER}{badge}{RESET}{BG_BLACK}{}{FG_EMERALD}{right}{RESET}\x1b[K\r\n",
             " ".repeat(pad)
         ));
 
@@ -893,40 +895,46 @@ impl App {
                 let start = end.saturating_sub(body_rows);
                 for line in &rendered[start..end] {
                     out.push_str(line);
-                    out.push_str("\r\n");
+                    out.push_str("\x1b[K\r\n");
                 }
                 for _ in (end - start)..body_rows {
-                    out.push_str("\r\n");
+                    out.push_str("\x1b[K\r\n");
                 }
 
-                // Bottom approval / composer
-                out.push_str(&format!("\x1b[{};1H", rows.saturating_sub(2)));
+                // Bottom divider + approval/composer + status bar pinned to last 3 rows
+                let divider = "─".repeat(cols);
+                out.push_str(&format!("\x1b[{};1H{FG_DIM}{divider}{RESET}\x1b[K", rows.saturating_sub(2)));
+                out.push_str(&format!("\x1b[{};1H", rows.saturating_sub(1)));
                 if let Some((ref name, ref args)) = self.approval {
                     out.push_str(&format!(
-                        "{BOLD}{BG_AMBER_HEADER} Allow {name}({})? [y] yes · [a] always · [n] no {RESET}\x1b[K\r\n",
+                        "{BOLD}{BG_AMBER_HEADER} Allow {name}({})? [y] yes · [a] always · [n] no {RESET}\x1b[K",
                         truncate_str(args, cols.saturating_sub(45))
                     ));
                 } else {
                     let prompt_preview = truncate_str(&self.input, cols.saturating_sub(6));
                     out.push_str(&format!(
-                        "{FG_AMBER}  ┃ {RESET}{FG_WHITE}{prompt_preview}{FG_AMBER}█{RESET}\x1b[K\r\n"
+                        "{FG_AMBER}  ┃ {RESET}{FG_WHITE}{prompt_preview}{FG_AMBER}█{RESET}\x1b[K"
                     ));
                 }
 
                 let status_left = format!(
                     "  {} · {} · {}",
                     self.mode.to_uppercase(),
-                    truncate_str(&self.model, 28),
-                    truncate_str(&self.workspace, 24)
+                    truncate_str(&self.model, 32),
+                    truncate_str(&self.workspace, 28)
                 );
                 let status_right = format!("{} turns · /help ", self.turns);
                 let sp = cols.saturating_sub(status_left.chars().count() + status_right.chars().count());
                 out.push_str(&format!(
-                    "{FG_DIM}{status_left}{}{status_right}{RESET}",
+                    "\x1b[{rows};1H{FG_DIM}{status_left}{}{status_right}{RESET}\x1b[K",
                     " ".repeat(sp)
                 ));
+                out.push_str("\x1b[?2026l");
+                return out;
             }
         }
+        // Clear any leftover lines below non-chat content and end synchronized frame
+        out.push_str("\x1b[J\x1b[?2026l");
         out
     }
 }
@@ -1023,23 +1031,36 @@ fn run_loop(rx: Receiver<Event>, stdin: &mut Option<ChildStdin>) {
     let _ = stdout.flush();
 
     while !app.should_quit {
+        let mut dirty = false;
         match rx.recv_timeout(Duration::from_millis(120)) {
-            Ok(Event::Key(k)) => app.handle_key(k, stdin),
-            Ok(Event::Backend(j)) => app.handle_backend(j),
+            Ok(Event::Key(k)) => {
+                app.handle_key(k, stdin);
+                dirty = true;
+            }
+            Ok(Event::Backend(j)) => {
+                app.handle_backend(j);
+                dirty = true;
+            }
             Ok(Event::BackendClosed) => {
                 if app.phase != Phase::Welcome && !app.should_quit {
                     app.error_msg = "Backend process exited unexpectedly.".to_string();
                     app.phase = Phase::Error;
+                    dirty = true;
                 }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
         let (nc, nr) = term_size();
-        cols = nc;
-        rows = nr;
-        let _ = stdout.write_all(app.render(cols, rows).as_bytes());
-        let _ = stdout.flush();
+        if nc != cols || nr != rows {
+            cols = nc;
+            rows = nr;
+            dirty = true;
+        }
+        if dirty && !app.should_quit {
+            let _ = stdout.write_all(app.render(cols, rows).as_bytes());
+            let _ = stdout.flush();
+        }
     }
 
     // Tell Python backend to quit cleanly and delete any active Colab runtime.
