@@ -10,6 +10,7 @@ from __future__ import annotations
 import atexit
 import json
 import os
+import re
 import signal
 import sys
 import threading
@@ -140,9 +141,12 @@ def _resolve_tailscale_key() -> tuple[bool, str | None]:
     return use_tailscale, ts_key
 
 
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+
+
 def _connect_worker(state: _BackendState, provider: str, preset_or_model: str) -> None:
     def log(line: str) -> None:
-        clean = (line or "").strip()
+        clean = _ANSI_ESCAPE_RE.sub("", line or "").replace("\r", "").strip()
         if clean:
             state.emit({"type": "log", "text": clean[:180]})
 
