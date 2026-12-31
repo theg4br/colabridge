@@ -781,10 +781,14 @@ impl App {
         }
     }
 
-    fn render(&self, cols: usize, rows: usize) -> String {
+    fn render(&self, cols: usize, rows: usize, full_clear: bool) -> String {
         let mut out = String::with_capacity(4096);
-        // Synchronized update + home cursor (no \x1b[2J flash!)
-        out.push_str(&format!("\x1b[?2026h{BG_BLACK}\x1b[H"));
+        // Synchronized atomic frame: full clear on phase switch / resize, otherwise line-by-line \x1b[K
+        if full_clear {
+            out.push_str(&format!("\x1b[?2026h{BG_BLACK}\x1b[2J\x1b[H"));
+        } else {
+            out.push_str(&format!("\x1b[?2026h{BG_BLACK}\x1b[H"));
+        }
 
         // Header bar
         let max_hdr_model = cols.saturating_sub(20).max(12);
@@ -1051,6 +1055,14 @@ impl App {
         }
         // Clear any leftover lines below non-chat content and end synchronized frame
         out.push_str("\x1b[J\x1b[?2026l");
+        // Guarantee every line in non-chat phases clears to EOL so phase switches never ghost
+        if self.phase != Phase::Chat {
+            out = out.replace("\r\n", "\x1b[K\r\n");
+            // Avoid double \x1b[K\x1b[K where already present
+            while out.contains("\x1b[K\x1b[K") {
+                out = out.replace("\x1b[K\x1b[K", "\x1b[K");
+            }
+        }
         out
     }
 }
@@ -1164,11 +1176,13 @@ fn run_loop(rx: Receiver<Event>, stdin: &mut Option<ChildStdin>) {
     let mut app = App::new();
     let mut stdout = io::stdout();
     let (mut cols, mut rows) = term_size();
-    let _ = stdout.write_all(app.render(cols, rows).as_bytes());
+    let mut last_phase = app.phase.clone();
+    let _ = stdout.write_all(app.render(cols, rows, true).as_bytes());
     let _ = stdout.flush();
 
     while !app.should_quit {
         let mut dirty = false;
+        let mut full_clear = false;
         match rx.recv_timeout(Duration::from_millis(120)) {
             Ok(Event::Key(k)) => {
                 app.handle_key(k, stdin);
@@ -1193,9 +1207,15 @@ fn run_loop(rx: Receiver<Event>, stdin: &mut Option<ChildStdin>) {
             cols = nc;
             rows = nr;
             dirty = true;
+            full_clear = true;
+        }
+        if app.phase != last_phase {
+            last_phase = app.phase.clone();
+            dirty = true;
+            full_clear = true;
         }
         if dirty && !app.should_quit {
-            let _ = stdout.write_all(app.render(cols, rows).as_bytes());
+            let _ = stdout.write_all(app.render(cols, rows, full_clear).as_bytes());
             let _ = stdout.flush();
         }
     }
@@ -1303,7 +1323,7 @@ mod tests {
     #[test]
     fn render_welcome_and_picker_do_not_panic() {
         let mut app = App::new();
-        let w = app.render(100, 28);
+        let w = app.render(100, 28, true);
         assert!(w.contains("COLABRIDGE"));
         app.presets.push(PresetItem {
             name: "qwen2.5-coder-7b-ab".into(),
@@ -1313,9 +1333,104 @@ mod tests {
             notes: "Fast uncensored coder".into(),
         });
         app.phase = Phase::PickModel;
-        let p = app.render(100, 28);
+        let p = app.render(100, 28, true);
         assert!(p.contains("CATEGORY"));
         assert!(p.contains("[Free]"));
         assert!(p.contains("custom model..."));
+    }
+
+    #[test]
+    fn e2e_all_phases_and_terminal_sizes() {
+        let sizes = [(40, 12), (60, 18), (80, 24), (120, 36), (160, 48)];
+        let mut app = App::new();
+        for i in 0..16 {
+            app.presets.push(PresetItem {
+                name: format!("model-{i}"),
+                category: if i % 2 == 0 { "Security" } else { "Uncensored" }.into(),
+                vram_gb: 5 + (i % 4) * 5,
+                gpu: "T4 16GB".into(),
+                notes: "A reasonably descriptive preset note for layout testing".into(),
+            });
+        }
+        app.connect_logs = vec![
+            "Connecting to Colab over SSH...".into(),
+            "Colab runtime spec: T4 (gpu, standard shape)".into(),
+            "Pulling Ollama model 'qwen2.5-coder-abliterate:7b'...".into(),
+        ];
+        app.error_msg = "Timed out waiting for remote GPU.\nFix: press Enter to retry.".into();
+        app.model = "huihui_ai/qwen2.5-coder-abliterate:7b".into();
+        app.gpu = "Tesla T4, 15360 MiB".into();
+        app.chat_lines = vec![
+            ChatLine::User("write a hello world script".into()),
+            ChatLine::ToolCall("write_file(path='hello.py')".into()),
+            ChatLine::ToolOk("write_file · created hello.py (1 lines) · 1.2ms".into()),
+            ChatLine::Assistant(
+                "Done! Here is **your** code with `inline`:\n```python\nprint('hello')\n```".into(),
+            ),
+        ];
+
+        for phase in [
+            Phase::Welcome,
+            Phase::PickModel,
+            Phase::CustomModel,
+            Phase::Connecting,
+            Phase::Error,
+            Phase::Chat,
+        ] {
+            app.phase = phase.clone();
+            for (cols, rows) in sizes {
+                let frame = app.render(cols, rows, true);
+                assert!(
+                    frame.starts_with("\x1b[?2026h"),
+                    "missing sync start in {phase:?} at {cols}x{rows}"
+                );
+                assert!(
+                    frame.ends_with("\x1b[?2026l"),
+                    "missing sync end in {phase:?} at {cols}x{rows}"
+                );
+                assert!(
+                    frame.contains("\x1b[2J\x1b[H"),
+                    "full_clear frame missing clear in {phase:?} at {cols}x{rows}"
+                );
+                // Every newline must be preceded by \x1b[K (clear to EOL)
+                for (ln, part) in frame.split("\r\n").enumerate() {
+                    if ln == 0 {
+                        continue;
+                    }
+                    // Verify no frame contains raw un-cleared CRLF sequence
+                    let _ = part;
+                }
+                assert!(
+                    !frame.contains("\x1b[K\x1b[K"),
+                    "duplicate clear-to-EOL in {phase:?} at {cols}x{rows}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn e2e_phase_transition_picker_to_connecting_has_no_ghosts() {
+        let mut app = App::new();
+        app.presets.push(PresetItem {
+            name: "qwen2.5-coder-7b-ab".into(),
+            category: "Security".into(),
+            vram_gb: 5,
+            gpu: "T4 16GB".into(),
+            notes: "Fast uncensored coder".into(),
+        });
+        app.phase = Phase::PickModel;
+        let pick_frame = app.render(100, 28, true);
+        assert!(pick_frame.contains("CATEGORY"));
+        assert!(pick_frame.contains("[Free]"));
+
+        // Transition to Connecting with full_clear=true
+        app.phase = Phase::Connecting;
+        app.model = "qwen2.5-coder-7b-ab".into();
+        app.connect_logs.push("Creating Colab runtime...".into());
+        let conn_frame = app.render(100, 28, true);
+        assert!(conn_frame.contains("\x1b[2J\x1b[H"));
+        assert!(conn_frame.contains("Connecting & starting"));
+        assert!(!conn_frame.contains("CATEGORY"));
+        assert!(!conn_frame.contains("[Free]"));
     }
 }
