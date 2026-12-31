@@ -19,7 +19,8 @@ use std::thread;
 use std::time::Duration;
 
 // ANSI TrueColor palette matching colabridge identity (Black / Amber / Emerald)
-const RESET: &str = "\x1b[0m";
+const TERM_RESET: &str = "\x1b[0m";
+const RESET: &str = "\x1b[0m\x1b[48;2;0;0;0m";
 const BOLD: &str = "\x1b[1m";
 const BG_BLACK: &str = "\x1b[48;2;0;0;0m";
 const FG_AMBER: &str = "\x1b[38;2;255;176;0m";
@@ -116,7 +117,7 @@ impl TermGuard {
 impl Drop for TermGuard {
     fn drop(&mut self) {
         let mut out = io::stdout();
-        let _ = write!(out, "{RESET}\x1b[?25h\x1b[?1049l");
+        let _ = write!(out, "{TERM_RESET}\x1b[?25h\x1b[?1049l");
         let _ = out.flush();
         if !self.orig_stty.is_empty() {
             let _ = Command::new("stty")
