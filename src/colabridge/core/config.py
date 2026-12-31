@@ -182,6 +182,16 @@ PRESETS: dict[str, Preset] = {
         ollama_model="huihui_ai/qwen2.5-abliterate:32b",
         category="Pro-Ablit",
     ),
+    "qwen4-35b-heretic": Preset(
+        name="qwen4-35b-heretic",
+        model="OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3-GGUF",
+        max_model_len=8192,
+        gpu="A100 40GB+ (Pro)",
+        notes="35B-A3B MoE Heretic (Q4 ~36GB)",
+        vram_gb=36,
+        ollama_model="hf.co/OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3-GGUF:Q4_K_M",
+        category="Pro-Ablit",
+    ),
     "dolphin-mixtral-8x7b": Preset(
         name="dolphin-mixtral-8x7b",
         model="cognitivecomputations/dolphin-2.7-mixtral-8x7b",

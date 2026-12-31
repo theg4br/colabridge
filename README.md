@@ -44,13 +44,9 @@ Local machine                                           Google Colab / Kaggle VM
 ### 1. Install
 
 ```bash
-git clone git@github.com:theg4br/colabridge.git
+git clone https://github.com/theg4br/colabridge.git
 cd colabridge
-python3 -m pip install -e .
-
-# Build the zero-dependency Rust TUI and tool engine (takes ~2s total)
-cargo build --release --manifest-path crates/colabridge-tui-rs/Cargo.toml
-cargo build --release --manifest-path crates/colabridge-agent-rs/Cargo.toml
+./install.sh   # Installs Python package + builds Rust TUI & tool engine (~2s)
 ```
 
 ### 2. One-time Google Colab API setup
@@ -97,7 +93,7 @@ Press `↑`/`↓` to scroll the picker, `Enter` to start, or **`c`** to enter an
 | **Uncensored** | `qwen2.5-7b-ablit`, `dolphin3-8b`, `dolphin-llama3-8b`, `dolphin-mistral-7b` | `[Free]` | T4 16GB |
 | **Reasoning** | `r1-8b-ablit`, `deepseek-r1-1.5b` | `[Free]` | T4 16GB |
 | **General** | `qwen2.5-3b`, `qwen2.5-1.5b`, `smollm2-1.7b` | `[Free]` | T4 16GB |
-| **Pro-Ablit** | `qwen2.5-32b-ablit`, `dolphin-mixtral-8x7b`, `dolphin-llama3-70b`, `qwen2.5-72b-ablit` | `[Pro]` | L4 24GB / A100 |
+| **Pro-Ablit** | `qwen2.5-32b-ablit`, `qwen4-35b-heretic`, `dolphin-mixtral-8x7b`, `dolphin-llama3-70b`, `qwen2.5-72b-ablit` | `[Pro]` | L4 24GB / A100 |
 | **Custom** | Press `[c]` (e.g. `qwen2.5-coder:7b`, `llama3.2:3b`) | `[Any]` | User-defined |
 
 ## Inside the TUI
