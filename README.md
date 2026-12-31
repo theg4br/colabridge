@@ -39,49 +39,88 @@ Local machine                                           Google Colab / Kaggle VM
 └───────────────────────────────────────────┘           └──────────────────────────────────────┘
 ```
 
-## Quickstart
+## Step-by-Step Setup
 
-### 1. Install
+### Prerequisites
+- Linux or macOS with **Python 3.10+** and `ssh`
+- **Rust (`cargo`)** *(optional, recommended for the fast zero-dep Rust TUI & tool engine — [rustup.rs](https://rustup.rs))*
+- A free **Google** account (for Colab) **or** a free **Kaggle** account (for 2× T4 / P100 GPUs)
+
+---
+
+### Step 1 — Clone & install (one command)
 
 ```bash
 git clone https://github.com/theg4br/colabridge.git
 cd colabridge
-./install.sh   # Installs Python package + builds Rust TUI & tool engine (~2s)
+./install.sh
 ```
 
-### 2. One-time Google Colab API setup
+`install.sh` installs the Python package and builds both zero-dependency Rust binaries (`colabridge-tui` and `colabridge-agent`).
 
-1. Enable the [Google Colab API](https://console.cloud.google.com/apis/library/colaboratory.googleapis.com) in a Google Cloud project.
-2. Create a **Desktop app** OAuth client at [Google Auth Platform](https://console.cloud.google.com/auth/clients/create) with scope `https://www.googleapis.com/auth/colaboratory`.
-3. Configure and sign in once:
+---
+
+### Step 2 — Choose your GPU provider (one-time setup)
+
+#### Option A: Google Colab (default)
+1. Open [Google Cloud Console](https://console.cloud.google.com/apis/library/colaboratory.googleapis.com) and click **Enable** on the **Google Colab API**.
+2. Go to [Google Auth Platform](https://console.cloud.google.com/auth/clients/create) → create a **Desktop app** OAuth client (scope: `https://www.googleapis.com/auth/colaboratory`) and download the JSON file.
+3. Save credentials and sign in once:
 
 ```bash
 colabridge auth --client-secrets ~/Downloads/client_secret_*.json
-colabridge doctor --live
 ```
 
-### 3. (Recommended) Zero-domain private tunnel with Tailscale
+#### Option B: Kaggle (no Google Cloud setup needed)
+1. Go to [Kaggle Settings](https://www.kaggle.com/settings) → **API** → **Create New Token** to download `kaggle.json`.
+2. Save it to `~/.config/colabridge/kaggle.json` (or leave it in `~/Downloads/kaggle.json` — `colabridge` imports it automatically when you press **`k`** on the welcome screen).
+
+---
+
+### Step 3 — Set up private Tailscale tunnel (recommended, one-time)
+
+No domain or ngrok needed — traffic stays strictly peer-to-peer over WireGuard:
 
 ```bash
 curl -fsSL https://tailscale.com/install.sh | sh
 sudo tailscale up
 ```
 
-Generate a **Reusable + Ephemeral** auth key at <https://console.tailscale.com/admin/settings/keys>, then pass it once:
+Then go to <https://console.tailscale.com/admin/settings/keys>, create a **Reusable + Ephemeral** auth key (`tskey-auth-...`), and pass it once:
 
 ```bash
-colabridge up --gpu T4 --transport tailscale --tailscale-authkey tskey-auth-... --preset qwen2.5-7b-ablit --chat
+export COLABRIDGE_TAILSCALE_AUTHKEY="tskey-auth-..."
+# Or pass --tailscale-authkey once to `colabridge up` — saved securely (mode 0600)
 ```
 
-It is saved with mode `0600` (`~/.config/colabridge/tailscale.json`) and automatically reused by both `colabridge` and `colabridge up`.
+*(Don't want Tailscale? `colabridge` falls back automatically to `cloudflared` quick tunnels.)*
 
-### 4. Launch
+---
+
+### Step 4 — Verify everything works
 
 ```bash
-colabridge                  # Rust full-screen TUI (Enter -> Colab, k -> Kaggle)
-colabridge --dir ./my-repo  # Open directly in a specific workspace
+colabridge doctor --live
+```
+
+If anything is missing, run `colabridge doctor --fix` to auto-repair directories, permissions, or helper binaries.
+
+---
+
+### Step 5 — Launch!
+
+```bash
+colabridge                  # Opens the Rust TUI (Enter -> Colab, k -> Kaggle)
+colabridge --dir ./my-repo  # Open directly inside a specific project folder
 colabridge --no-dir         # Pure chat mode (no workspace or file tools)
 ```
+
+1. Press **`Enter`** for **Colab** (or **`k`** for **Kaggle**).
+2. Scroll with **`↑`/`↓`** and pick a model (or press **`c`** to enter any custom Ollama tag / HuggingFace ID).
+3. Wait for the one-time **Ollama pull + GPU VRAM warmup** (subsequent replies run at ~42 tok/s on T4).
+4. Close anytime with **`q`**, **`Ctrl+C`**, or **`Ctrl+D`** — your Colab GPU runtime is **automatically deleted** so you don't burn quota.
+
+---
 
 ## Model Catalog
 
@@ -90,7 +129,7 @@ Press `↑`/`↓` to scroll the picker, `Enter` to start, or **`c`** to enter an
 | Category | Presets | Tier | Target GPU |
 | --- | --- | --- | --- |
 | **Security** | `qwen2.5-coder-7b-ab`, `qwen2.5-coder-14b-ab`, `qwen2.5-14b-ablit` | `[Free]` | T4 16GB / L4 |
-| **Uncensored** | `qwen2.5-7b-ablit`, `dolphin3-8b`, `dolphin-llama3-8b`, `dolphin-mistral-7b` | `[Free]` | T4 16GB |
+| **Uncensored** | `qwen2.5-7b-ablit`, `dolphin3-8b`, `hermes3-8b`, `gemma2-9b-ablit`, `dolphin-llama3-8b`, `dolphin-mistral-7b` | `[Free]` | T4 16GB |
 | **Reasoning** | `r1-8b-ablit`, `deepseek-r1-1.5b` | `[Free]` | T4 16GB |
 | **General** | `qwen2.5-3b`, `qwen2.5-1.5b`, `smollm2-1.7b` | `[Free]` | T4 16GB |
 | **Pro-Ablit** | `qwen2.5-32b-ablit`, `qwen4-35b-heretic`, `dolphin-mixtral-8x7b`, `dolphin-llama3-70b`, `qwen2.5-72b-ablit` | `[Pro]` | L4 24GB / A100 |
