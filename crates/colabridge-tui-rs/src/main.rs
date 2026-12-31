@@ -85,6 +85,8 @@ enum Key {
     Down,
     PgUp,
     PgDn,
+    WheelUp,
+    WheelDown,
     CtrlC,
     CtrlD,
 }
@@ -110,8 +112,8 @@ impl TermGuard {
             .status();
 
         let mut out = io::stdout();
-        // Enter alt screen, hide cursor, clear screen black
-        let _ = write!(out, "\x1b[?1049h\x1b[?25l{BG_BLACK}\x1b[2J\x1b[H");
+        // Enter alt screen, enable SGR mouse wheel tracking, hide cursor, clear screen black
+        let _ = write!(out, "\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b[?25l{BG_BLACK}\x1b[2J\x1b[H");
         let _ = out.flush();
         Ok(Self { orig_stty: orig })
     }
@@ -120,7 +122,7 @@ impl TermGuard {
 impl Drop for TermGuard {
     fn drop(&mut self) {
         let mut out = io::stdout();
-        let _ = write!(out, "{TERM_RESET}\x1b[?25h\x1b[?1049l");
+        let _ = write!(out, "{TERM_RESET}\x1b[?1006l\x1b[?1000l\x1b[?25h\x1b[?1049l");
         let _ = out.flush();
         if !self.orig_stty.is_empty() {
             let _ = Command::new("stty")
@@ -732,8 +734,16 @@ impl App {
                     return;
                 }
                 match key {
-                    Key::PgUp => self.scroll_offset = self.scroll_offset.saturating_add(5),
-                    Key::PgDn => self.scroll_offset = self.scroll_offset.saturating_sub(5),
+                    Key::PgUp => self.scroll_offset = self.scroll_offset.saturating_add(6),
+                    Key::PgDn => self.scroll_offset = self.scroll_offset.saturating_sub(6),
+                    Key::WheelUp => self.scroll_offset = self.scroll_offset.saturating_add(3),
+                    Key::WheelDown => self.scroll_offset = self.scroll_offset.saturating_sub(3),
+                    Key::Up if self.input.is_empty() => {
+                        self.scroll_offset = self.scroll_offset.saturating_add(2)
+                    }
+                    Key::Down if self.input.is_empty() => {
+                        self.scroll_offset = self.scroll_offset.saturating_sub(2)
+                    }
                     Key::Backspace => {
                         self.input.pop();
                     }
@@ -1025,7 +1035,11 @@ impl App {
                     truncate_str(&self.model, 32),
                     truncate_str(&self.workspace, 28)
                 );
-                let status_right = format!("{} turns · /help ", self.turns);
+                let status_right = if off > 0 {
+                    format!("↑ +{off} lines · {} turns · /help ", self.turns)
+                } else {
+                    format!("{} turns · /help ", self.turns)
+                };
                 let sp = cols.saturating_sub(status_left.chars().count() + status_right.chars().count());
                 out.push_str(&format!(
                     "\x1b[{rows};1H{FG_DIM}{status_left}{}{status_right}{RESET}\x1b[K",
@@ -1061,22 +1075,43 @@ fn spawn_key_reader(tx: mpsc::Sender<Event>) {
                     27 => {
                         if i + 2 < slice.len() && slice[i + 1] == b'[' {
                             i += 2;
-                            match slice[i] {
-                                b'A' => Key::Up,
-                                b'B' => Key::Down,
-                                b'5' => {
-                                    if i + 1 < slice.len() && slice[i + 1] == b'~' {
+                            // SGR mouse event: ESC [ < btn ; x ; y M/m
+                            if slice[i] == b'<' {
+                                let rest = &slice[i + 1..];
+                                if let Some(end_rel) = rest.iter().position(|&b| b == b'M' || b == b'm') {
+                                    let seq = String::from_utf8_lossy(&rest[..end_rel]);
+                                    i += 1 + end_rel;
+                                    let btn = seq.split(';').next().and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
+                                    if btn == 64 {
+                                        Key::WheelUp
+                                    } else if btn == 65 {
+                                        Key::WheelDown
+                                    } else {
                                         i += 1;
+                                        continue;
                                     }
-                                    Key::PgUp
+                                } else {
+                                    i += 1;
+                                    continue;
                                 }
-                                b'6' => {
-                                    if i + 1 < slice.len() && slice[i + 1] == b'~' {
-                                        i += 1;
+                            } else {
+                                match slice[i] {
+                                    b'A' => Key::Up,
+                                    b'B' => Key::Down,
+                                    b'5' => {
+                                        if i + 1 < slice.len() && slice[i + 1] == b'~' {
+                                            i += 1;
+                                        }
+                                        Key::PgUp
                                     }
-                                    Key::PgDn
+                                    b'6' => {
+                                        if i + 1 < slice.len() && slice[i + 1] == b'~' {
+                                            i += 1;
+                                        }
+                                        Key::PgDn
+                                    }
+                                    _ => Key::Esc,
                                 }
-                                _ => Key::Esc,
                             }
                         } else {
                             Key::Esc
