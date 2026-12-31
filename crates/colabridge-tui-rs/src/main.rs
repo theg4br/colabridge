@@ -30,6 +30,9 @@ const FG_WHITE: &str = "\x1b[38;2;229;231;235m";
 const FG_MUTED: &str = "\x1b[38;2;156;163;175m";
 const FG_DIM: &str = "\x1b[38;2;107;114;128m";
 const BG_AMBER_HEADER: &str = "\x1b[48;2;245;158;11;38;2;0;0;0m";
+const BG_CODE: &str = "\x1b[48;2;18;20;24m";
+const FG_CODE: &str = "\x1b[38;2;110;231;183m";
+const FG_WHITE_BOLD: &str = "\x1b[1;38;2;255;255;255m";
 
 const WORDMARK: &[&str] = &[
     "█▀▀ █▀█ █   █▀█ █▄▄ █▀█ █ █▀▄ █▀▀ █▀▀",
@@ -160,6 +163,107 @@ fn truncate_str(s: &str, max_chars: usize) -> String {
         return s.to_string();
     }
     s.chars().take(max_chars.saturating_sub(1)).collect::<String>() + "…"
+}
+
+fn format_inline_md(line: &str) -> String {
+    let mut out = String::with_capacity(line.len() + 16);
+    let chars: Vec<char> = line.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if i + 1 < chars.len() && chars[i] == '*' && chars[i + 1] == '*' {
+            if let Some(rel) = chars[i + 2..]
+                .windows(2)
+                .position(|w| w[0] == '*' && w[1] == '*')
+            {
+                let inner: String = chars[i + 2..i + 2 + rel].iter().collect();
+                out.push_str(&format!("{FG_WHITE_BOLD}{inner}{RESET}{FG_WHITE}"));
+                i += 2 + rel + 2;
+                continue;
+            }
+        }
+        if chars[i] == '`' {
+            if let Some(rel) = chars[i + 1..].iter().position(|&c| c == '`') {
+                let inner: String = chars[i + 1..i + 1 + rel].iter().collect();
+                out.push_str(&format!("{BG_CODE}{FG_CODE} {inner} {RESET}{FG_WHITE}"));
+                i += 1 + rel + 1;
+                continue;
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+fn render_markdown_lines(text: &str, width: usize) -> Vec<String> {
+    let inner_w = width.max(16);
+    let mut out: Vec<String> = Vec::new();
+    let mut in_code = false;
+    let mut code_lang = String::new();
+
+    for raw_line in text.split('\n') {
+        let trimmed = raw_line.trim_start();
+        if let Some(rest) = trimmed.strip_prefix("```") {
+            if !in_code {
+                in_code = true;
+                code_lang = rest.trim().to_string();
+                let label = if code_lang.is_empty() {
+                    "code".to_string()
+                } else {
+                    code_lang.clone()
+                };
+                out.push(format!("{FG_DIM}    ┌─ {FG_EMERALD}{label}{RESET}"));
+            } else {
+                in_code = false;
+                code_lang.clear();
+                out.push(format!("{FG_DIM}    └────{RESET}"));
+            }
+            continue;
+        }
+        if in_code {
+            // Keep indentation intact inside code blocks with distinct code bar
+            for chunk in wrap_text(raw_line, inner_w.saturating_sub(4)) {
+                out.push(format!(
+                    "{FG_DIM}    │ {BG_CODE}{FG_CODE} {chunk} {RESET}"
+                ));
+            }
+            continue;
+        }
+        if trimmed.is_empty() {
+            out.push(String::new());
+            continue;
+        }
+        if let Some(heading) = trimmed.strip_prefix("### ") {
+            out.push(format!(
+                "{BOLD}{FG_AMBER}    {}{RESET}",
+                format_inline_md(heading)
+            ));
+            continue;
+        }
+        if let Some(heading) = trimmed.strip_prefix("## ") {
+            out.push(format!(
+                "{BOLD}{FG_AMBER}    {}{RESET}",
+                format_inline_md(heading)
+            ));
+            continue;
+        }
+        if let Some(heading) = trimmed.strip_prefix("# ") {
+            out.push(format!(
+                "{BOLD}{FG_AMBER}    {}{RESET}",
+                format_inline_md(heading)
+            ));
+            continue;
+        }
+        let leading = raw_line.len() - trimmed.len();
+        let indent = " ".repeat(leading.min(8));
+        for l in wrap_text(trimmed, inner_w.saturating_sub(indent.len())) {
+            out.push(format!("{FG_WHITE}    {indent}{}{RESET}", format_inline_md(&l)));
+        }
+    }
+    if in_code {
+        out.push(format!("{FG_DIM}    └────{RESET}"));
+    }
+    out
 }
 
 fn wrap_text(s: &str, width: usize) -> Vec<String> {
@@ -849,9 +953,7 @@ impl App {
                         }
                         ChatLine::Assistant(t) => {
                             rendered.push(format!("{FG_AMBER}  ▸ colabridge{RESET}"));
-                            for l in wrap_text(t, cols.saturating_sub(6)) {
-                                rendered.push(format!("{FG_WHITE}    {l}{RESET}"));
-                            }
+                            rendered.extend(render_markdown_lines(t, cols.saturating_sub(6)));
                         }
                         ChatLine::ToolCall(t) => {
                             rendered.push(format!(
@@ -1151,6 +1253,16 @@ mod tests {
     fn truncate_str_is_utf8_safe() {
         assert_eq!(truncate_str("abcdef", 4), "abc…");
         assert_eq!(truncate_str("مرحبا بالعالم", 5), "مرحبا"[..0].to_string() + "مرحبا".chars().take(4).collect::<String>().as_str() + "…");
+    }
+
+    #[test]
+    fn markdown_renderer_formats_code_blocks_and_bold() {
+        let md = "Hello **world** with `code`\n```json\n{\"a\": 1}\n```\nDone";
+        let lines = render_markdown_lines(md, 80);
+        assert!(lines.iter().any(|l| l.contains("json")));
+        assert!(lines.iter().any(|l| l.contains("{\"a\": 1}")));
+        assert!(lines.iter().any(|l| l.contains("world") && !l.contains("**world**")));
+        assert!(lines.iter().any(|l| l.contains("code") && !l.contains("`code`")));
     }
 
     #[test]
